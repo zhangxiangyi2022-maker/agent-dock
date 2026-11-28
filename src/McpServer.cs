@@ -235,9 +235,10 @@ namespace AgentDock
                 bool incGit = ArgBool(args, "include_git", true);
 
                 AppSettings settings = SettingsStore.Load();
-                DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(settings);
-                // Ensure older sessions beyond top 24 are also reachable via QuerySessions!
-                List<SessionSummary> match = TelemetryScanner.QuerySessions("", "all", "", 200);
+                string hintEng = "all";
+                int colonIdx = !string.IsNullOrEmpty(sid) ? sid.IndexOf(':') : -1;
+                if (colonIdx > 0) hintEng = sid.Substring(0, colonIdx).ToLowerInvariant();
+                List<SessionSummary> match = TelemetryScanner.QuerySessions("", hintEng, "", 200);
                 SessionSummary targetSum = null;
                 for (int i = 0; i < match.Count; i++)
                 {
@@ -247,15 +248,33 @@ namespace AgentDock
                         break;
                     }
                 }
-                if (targetSum != null)
+                if (targetSum == null)
                 {
-                    bool already = false;
-                    for (int i = 0; i < snap.sessions.Count; i++)
+                    TelemetryScanner.EnsureRecentSessionsIndexed(140, hintEng);
+                    match = TelemetryScanner.QuerySessions("", hintEng, "", 500);
+                    for (int i = 0; i < match.Count; i++)
                     {
-                        if (snap.sessions[i].id == targetSum.id) { already = true; break; }
+                        if (string.Equals(match[i].id, sid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            targetSum = match[i];
+                            break;
+                        }
                     }
-                    if (!already) snap.sessions.Insert(0, targetSum);
                 }
+
+                DesktopSnapshot snap = new DesktopSnapshot();
+                snap.workspaceDir = (targetSum != null && !string.IsNullOrEmpty(targetSum.cwd))
+                    ? targetSum.cwd
+                    : (settings != null ? settings.workspaceDir : "");
+                if (incGit && !string.IsNullOrEmpty(snap.workspaceDir))
+                {
+                    string branch;
+                    List<string> changedFiles;
+                    CliResolver.ReadGitWorkspaceSummary(snap.workspaceDir, out branch, out changedFiles);
+                    snap.gitBranch = branch;
+                    snap.gitChangedFiles = changedFiles;
+                }
+                if (targetSum != null) snap.sessions.Add(targetSum);
 
                 RedactionResult rr = TelemetryScanner.BuildHandoffBriefWithDepth(snap, sid, incGit, "", depth);
                 return rr.text ?? "未找到指定会话";

@@ -42,13 +42,20 @@ namespace AgentDock
             RegexOptions.Compiled
         );
         private static readonly Regex DriveCodePathRegex = new Regex(
-            "([A-Za-z]:[/\\\\][^\\r\\n\\t\"<>|*?]{3,210}\\.(?:cs|ps1|js|mjs|ts|tsx|jsx|css|html|json|py|md|rs|go|toml|cmd|vbs|yaml|yml))",
+            "(?:^|[^A-Za-z0-9_])([A-Za-z]:[/\\\\][^\\r\\n\\t\"<>|*?]{3,210}\\.(?:cs|ps1|js|mjs|ts|tsx|jsx|css|html|json|py|md|rs|go|toml|cmd|vbs|yaml|yml))",
             RegexOptions.Compiled | RegexOptions.IgnoreCase
         );
         private static readonly Regex FileUriRegex = new Regex(
             "file:///([A-Za-z]:/[^)\"\\s\\r\\n#]{4,220})",
             RegexOptions.Compiled | RegexOptions.IgnoreCase
         );
+        private static readonly Regex ClaudeInpRegex = new Regex("\"input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex ClaudeCacheCreateRegex = new Regex("\"cache_creation_input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex ClaudeCacheReadRegex = new Regex("\"cache_read_input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex ClaudeOutRegex = new Regex("\"output_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex JsonTsRegex = new Regex("\"timestamp\"\\s*:\\s*\"([^\"]{10,40})\"", RegexOptions.Compiled);
+        private static readonly Regex JsonModelRegex = new Regex("\"model\"\\s*:\\s*\"([^\"]{2,80})\"", RegexOptions.Compiled);
+        private static readonly Regex JsonCwdRegex = new Regex("\"cwd\"\\s*:\\s*\"([^\"]{2,260})\"", RegexOptions.Compiled);
 
         private static long ToUnixMs(DateTime dtUtc)
         {
@@ -124,13 +131,15 @@ namespace AgentDock
 
         private static void HarvestTouchedFilesFromLine(string rawLine, List<string> targetList, HashSet<string> seen)
         {
-            if (string.IsNullOrEmpty(rawLine) || targetList.Count >= 28) return;
+            if (string.IsNullOrEmpty(rawLine) || targetList.Count >= 256) return;
+            // Skip oversized base64/payload lines to keep cold parsing sub-second
+            if (rawLine.Length > 65536 || rawLine.IndexOf("data:image/", StringComparison.OrdinalIgnoreCase) >= 0) return;
 
             if (rawLine.Contains("Path\"") || rawLine.Contains("file_path\"") || rawLine.Contains("TargetFile\"") || rawLine.Contains("target_file\""))
             {
                 string unescaped = rawLine.Replace("\\\"", "\"").Replace("\\\\", "\\");
                 MatchCollection mc = JsonFilePathRegex.Matches(unescaped);
-                for (int i = 0; i < mc.Count && targetList.Count < 28; i++)
+                for (int i = 0; i < mc.Count && targetList.Count < 256; i++)
                 {
                     AddCleanPathIfCodeFile(mc[i].Groups[1].Value.Trim(), targetList, seen);
                 }
@@ -140,7 +149,7 @@ namespace AgentDock
             {
                 string normLine = rawLine.Replace("\\\\", "\\").Replace("\\/", "/");
                 MatchCollection mcDrv = DriveCodePathRegex.Matches(normLine);
-                for (int i = 0; i < mcDrv.Count && targetList.Count < 28; i++)
+                for (int i = 0; i < mcDrv.Count && targetList.Count < 256; i++)
                 {
                     AddCleanPathIfCodeFile(mcDrv[i].Groups[1].Value.Trim(), targetList, seen);
                 }
@@ -149,7 +158,7 @@ namespace AgentDock
             if (rawLine.Contains("file:///"))
             {
                 MatchCollection mcUri = FileUriRegex.Matches(rawLine);
-                for (int i = 0; i < mcUri.Count && targetList.Count < 28; i++)
+                for (int i = 0; i < mcUri.Count && targetList.Count < 256; i++)
                 {
                     try
                     {
@@ -163,7 +172,7 @@ namespace AgentDock
             if (rawLine.Contains("*** "))
             {
                 MatchCollection mc2 = CodexPatchFileRegex.Matches(rawLine);
-                for (int i = 0; i < mc2.Count && targetList.Count < 28; i++)
+                for (int i = 0; i < mc2.Count && targetList.Count < 256; i++)
                 {
                     string p = mc2[i].Groups[1].Value.Replace("\\\\", "\\").Trim();
                     AddCleanPathIfCodeFile(p, targetList, seen);
@@ -174,6 +183,14 @@ namespace AgentDock
         private static void AddCleanPathIfCodeFile(string path, List<string> targetList, HashSet<string> seen)
         {
             if (string.IsNullOrEmpty(path)) return;
+            path = path.Trim().TrimEnd('.', ',', ';', ')', ']', '`');
+            if (string.IsNullOrEmpty(path)) return;
+            if (path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return;
+            if (path.Length >= 3 && path[1] == ':')
+            {
+                path = path.Replace('/', '\\');
+                while (path.Contains("\\\\")) path = path.Replace("\\\\", "\\");
+            }
             // Ignore internal scratch/brain logs, temp dirs, or system configs so only real project code files are listed
             if (path.IndexOf("\\.gemini\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (path.IndexOf("/.gemini/", StringComparison.OrdinalIgnoreCase) >= 0) return;
@@ -181,6 +198,16 @@ namespace AgentDock
             if (path.IndexOf("\\Temp\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (path.IndexOf("\\node_modules\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) return;
+
+            try
+            {
+                if (Path.IsPathRooted(path))
+                {
+                    string dir = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                }
+            }
+            catch { return; }
 
             string norm = Redactor.Redact(path).text;
             if (seen.Add(norm))
@@ -270,15 +297,36 @@ namespace AgentDock
 
             try
             {
-                string[] paths = Directory.GetFiles(rootDir, pattern, SearchOption.AllDirectories);
-                for (int i = 0; i < paths.Length; i++)
+                // Fast direct probe for Antigravity brain transcripts to avoid walking thousands of PNG/artifact files
+                if (string.Equals(pattern, "transcript.jsonl", StringComparison.OrdinalIgnoreCase))
                 {
-                    try
+                    string[] subDirs = Directory.GetDirectories(rootDir);
+                    for (int i = 0; i < subDirs.Length; i++)
                     {
-                        FileInfo fi = new FileInfo(paths[i]);
-                        if (fi.Length > 0) list.Add(fi);
+                        try
+                        {
+                            string p = Path.Combine(subDirs[i], ".system_generated", "logs", "transcript.jsonl");
+                            if (File.Exists(p))
+                            {
+                                FileInfo fi = new FileInfo(p);
+                                if (fi.Length > 0) list.Add(fi);
+                            }
+                        }
+                        catch { }
                     }
-                    catch { }
+                }
+                else
+                {
+                    string[] paths = Directory.GetFiles(rootDir, pattern, SearchOption.AllDirectories);
+                    for (int i = 0; i < paths.Length; i++)
+                    {
+                        try
+                        {
+                            FileInfo fi = new FileInfo(paths[i]);
+                            if (fi.Length > 0) list.Add(fi);
+                        }
+                        catch { }
+                    }
                 }
                 list.Sort(delegate(FileInfo a, FileInfo b)
                 {
@@ -344,6 +392,7 @@ namespace AgentDock
             js.MaxJsonLength = int.MaxValue;
             List<SessionMessage> allMsgs = new List<SessionMessage>();
             HashSet<string> seenFiles = new HashSet<string>();
+            bool hasUserMsg = false;
 
             using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
             {
@@ -377,6 +426,7 @@ namespace AgentDock
                             string text = ExtractUserRequestBlock(AsStr(row, "content"));
                             if (!string.IsNullOrEmpty(text))
                             {
+                                hasUserMsg = true;
                                 if (string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(text);
                                 allMsgs.Add(new SessionMessage { role = "user", text = CleanFullTurnText(text, 2800), timestamp = created ?? "" });
                             }
@@ -412,8 +462,11 @@ namespace AgentDock
 
             pf.fullMessages = allMsgs;
             s.cwd = InferWorkspaceFromTouchedFiles(s.touchedFiles);
+            // Retain most recent touched files (latest active sub-repo) after scanning full history
+            if (s.touchedFiles.Count > 48) s.touchedFiles.RemoveRange(0, s.touchedFiles.Count - 48);
             BuildSessionMilestonesAndPreview(s, allMsgs);
-            if (string.IsNullOrEmpty(s.title)) s.title = "Antigravity 会话";
+            // Only title sessions with real user turns; zero-user-turn subagent transcripts stay in usage ledger only
+            if (string.IsNullOrEmpty(s.title) && hasUserMsg) s.title = "Antigravity 会话";
             pf.summary = s;
             return pf;
         }
@@ -423,6 +476,7 @@ namespace AgentDock
             if (touchedFiles == null || touchedFiles.Count == 0) return "";
             Dictionary<string, int> repoCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
+            // Iterate chronologically and weight later files higher so active sub-repo wins in multi-project sessions
             for (int i = 0; i < touchedFiles.Count; i++)
             {
                 string f = touchedFiles[i];
@@ -431,6 +485,7 @@ namespace AgentDock
                 {
                     if (!Path.IsPathRooted(f)) continue;
                     string dir = Directory.Exists(f) ? f : Path.GetDirectoryName(f);
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
                     string matchedRoot = "";
                     string cur = dir;
                     for (int up = 0; up < 7 && !string.IsNullOrEmpty(cur); up++)
@@ -443,10 +498,11 @@ namespace AgentDock
                         cur = Path.GetDirectoryName(cur);
                     }
                     string candidate = !string.IsNullOrEmpty(matchedRoot) ? matchedRoot : dir;
-                    if (!string.IsNullOrEmpty(candidate) && candidate.IndexOf("\\.gemini\\", StringComparison.OrdinalIgnoreCase) < 0)
+                    if (!string.IsNullOrEmpty(candidate) && Directory.Exists(candidate) && candidate.IndexOf("\\.gemini\\", StringComparison.OrdinalIgnoreCase) < 0)
                     {
+                        int weight = (i >= touchedFiles.Count - 24) ? 4 : 1;
                         int old = repoCounts.ContainsKey(candidate) ? repoCounts[candidate] : 0;
-                        repoCounts[candidate] = old + 1;
+                        repoCounts[candidate] = old + weight;
                     }
                 }
                 catch { }
@@ -571,6 +627,7 @@ namespace AgentDock
             }
 
             if (string.IsNullOrEmpty(s.cwd)) s.cwd = InferWorkspaceFromTouchedFiles(s.touchedFiles);
+            if (s.touchedFiles.Count > 48) s.touchedFiles.RemoveRange(0, s.touchedFiles.Count - 48);
             pf.fullMessages = allMsgs;
             BuildSessionMilestonesAndPreview(s, allMsgs);
             if (string.IsNullOrEmpty(s.title)) s.title = "Gemini CLI 会话";
@@ -624,7 +681,7 @@ namespace AgentDock
             List<SessionMessage> allMsgs = new List<SessionMessage>();
             HashSet<string> seenFiles = new HashSet<string>();
 
-            using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
+            using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8, true, 131072))
             {
                 string line;
                 while ((line = sr.ReadLine()) != null)
@@ -633,6 +690,64 @@ namespace AgentDock
                     HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
 
                     if (!line.Contains("\"assistant\"") && !line.Contains("\"user\"") && !line.Contains("\"custom-title\"")) continue;
+                    // For oversized lines (>96KB, e.g. giant base64 screenshots or megabyte tool dumps), bypass full JSON AST deserialization
+                    if (line.Length > 98304)
+                    {
+                        if (line.Contains("\"assistant\"") && line.Contains("\"usage\""))
+                        {
+                            string head = line.Substring(0, Math.Min(2048, line.Length));
+                            string tail = line.Length > 4096 ? line.Substring(line.Length - 4096) : line;
+                            string probe = head + "\n" + tail;
+
+                            DateTime dtFastUtc = fi.LastWriteTimeUtc;
+                            Match mTs = JsonTsRegex.Match(probe);
+                            bool hasFastTime = mTs.Success && TryParseIsoUtc(mTs.Groups[1].Value, out dtFastUtc);
+                            if (hasFastTime)
+                            {
+                                long ms = ToUnixMs(dtFastUtc);
+                                if (ms > s.updatedUnixMs)
+                                {
+                                    s.updatedUnixMs = ms;
+                                    s.updatedIso = dtFastUtc.ToString("o");
+                                }
+                            }
+
+                            if (string.IsNullOrEmpty(s.cwd))
+                            {
+                                Match mCwd = JsonCwdRegex.Match(head);
+                                if (mCwd.Success) s.cwd = mCwd.Groups[1].Value.Replace("\\\\", "\\");
+                            }
+                            string mod = "";
+                            Match mMod = JsonModelRegex.Match(probe);
+                            if (mMod.Success) { mod = mMod.Groups[1].Value; s.model = mod; }
+
+                            long fInp = 0;
+                            long fCache = 0;
+                            long fOut = 0;
+                            Match m1 = ClaudeInpRegex.Match(tail);
+                            if (m1.Success) long.TryParse(m1.Groups[1].Value, out fInp);
+                            Match m2 = ClaudeCacheCreateRegex.Match(tail);
+                            if (m2.Success) { long cc = 0; long.TryParse(m2.Groups[1].Value, out cc); fInp += cc; }
+                            Match m3 = ClaudeCacheReadRegex.Match(tail);
+                            if (m3.Success) long.TryParse(m3.Groups[1].Value, out fCache);
+                            Match m4 = ClaudeOutRegex.Match(tail);
+                            if (m4.Success) long.TryParse(m4.Groups[1].Value, out fOut);
+
+                            if (fInp > 0 || fOut > 0 || fCache > 0)
+                            {
+                                pf.tokenEvents.Add(new TokenEvent
+                                {
+                                    unixMs = hasFastTime ? ToUnixMs(dtFastUtc) : ToUnixMs(fi.LastWriteTimeUtc),
+                                    inputTokens = fInp,
+                                    outputTokens = fOut,
+                                    cachedTokens = fCache,
+                                    model = mod
+                                });
+                                s.totalTokens += fInp + fOut;
+                            }
+                        }
+                        continue;
+                    }
                     try
                     {
                         Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
@@ -708,6 +823,7 @@ namespace AgentDock
                 }
             }
 
+            if (s.touchedFiles.Count > 48) s.touchedFiles.RemoveRange(0, s.touchedFiles.Count - 48);
             pf.fullMessages = allMsgs;
             BuildSessionMilestonesAndPreview(s, allMsgs);
             if (IsDeepSeekModel(s.model))
@@ -897,6 +1013,7 @@ namespace AgentDock
                 }
             }
 
+            if (s.touchedFiles.Count > 48) s.touchedFiles.RemoveRange(0, s.touchedFiles.Count - 48);
             pf.fullMessages = allMsgs;
             BuildSessionMilestonesAndPreview(s, allMsgs);
             if (string.IsNullOrEmpty(s.title)) s.title = "Codex 会话";
@@ -1036,27 +1153,14 @@ namespace AgentDock
             snap.gitBranch = branch;
             snap.gitChangedFiles = changedFiles;
 
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-            // Scan up to 180 session logs per engine (cached in memory by fileLength+lastWriteTicks so refreshes take <1ms!)
-            List<FileInfo> agyFiles = FindRecentFiles(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl", 180);
-            List<ParsedSessionFile> agyParsed = new List<ParsedSessionFile>();
-            for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript));
-
-            List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", 220);
-            List<ParsedSessionFile> rawClaudeParsed = new List<ParsedSessionFile>();
-            for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
+            List<ParsedSessionFile> agyParsed;
+            List<ParsedSessionFile> rawClaudeParsed;
+            List<ParsedSessionFile> codexParsed;
+            List<ParsedSessionFile> geminiParsed;
+            IndexRecentSessionFiles(180, 220, 180, 120, "all", out agyParsed, out rawClaudeParsed, out codexParsed, out geminiParsed);
 
             List<ParsedSessionFile> claudeOnlyParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, false);
             List<ParsedSessionFile> deepseekParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, true);
-
-            List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", 180);
-            List<ParsedSessionFile> codexParsed = new List<ParsedSessionFile>();
-            for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession));
-
-            List<FileInfo> geminiFiles = FindRecentFiles(Path.Combine(home, ".gemini", "tmp"), "session-*.jsonl", 120);
-            List<ParsedSessionFile> geminiParsed = new List<ParsedSessionFile>();
-            for (int i = 0; i < geminiFiles.Count; i++) geminiParsed.Add(GetOrParseFile(geminiFiles[i], ParseGeminiCliSession));
 
             snap.engines.Add(BuildEngineTelemetry("agy", agyParsed, rawSettings));
             snap.engines.Add(BuildEngineTelemetry("claude", claudeOnlyParsed, rawSettings));
@@ -1080,7 +1184,7 @@ namespace AgentDock
             List<SessionSummary> allSessions = new List<SessionSummary>();
             for (int i = 0; i < agyParsed.Count && i < 18; i++)
             {
-                if (agyParsed[i].summary.messageCount > 0) allSessions.Add(agyParsed[i].summary);
+                if (agyParsed[i].summary.messageCount > 0 && !string.IsNullOrEmpty(agyParsed[i].summary.title)) allSessions.Add(agyParsed[i].summary);
             }
             for (int i = 0; i < rawClaudeParsed.Count && i < 10; i++)
             {
@@ -1105,10 +1209,67 @@ namespace AgentDock
             return snap;
         }
 
+        private static void IndexRecentSessionFiles(
+            int agyMax,
+            int claudeMax,
+            int codexMax,
+            int geminiMax,
+            string engineFilter,
+            out List<ParsedSessionFile> agyParsed,
+            out List<ParsedSessionFile> rawClaudeParsed,
+            out List<ParsedSessionFile> codexParsed,
+            out List<ParsedSessionFile> geminiParsed)
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            bool all = string.IsNullOrEmpty(engineFilter) || string.Equals(engineFilter, "all", StringComparison.OrdinalIgnoreCase);
+
+            agyParsed = new List<ParsedSessionFile>();
+            if (all || string.Equals(engineFilter, "agy", StringComparison.OrdinalIgnoreCase))
+            {
+                List<FileInfo> agyFiles = FindRecentFiles(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl", agyMax);
+                for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript));
+            }
+
+            rawClaudeParsed = new List<ParsedSessionFile>();
+            if (all || string.Equals(engineFilter, "claude", StringComparison.OrdinalIgnoreCase) || string.Equals(engineFilter, "deepseek", StringComparison.OrdinalIgnoreCase))
+            {
+                List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", claudeMax);
+                for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
+            }
+
+            codexParsed = new List<ParsedSessionFile>();
+            if (all || string.Equals(engineFilter, "codex", StringComparison.OrdinalIgnoreCase))
+            {
+                List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", codexMax);
+                for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession));
+            }
+
+            geminiParsed = new List<ParsedSessionFile>();
+            if (all || string.Equals(engineFilter, "gemini", StringComparison.OrdinalIgnoreCase))
+            {
+                List<FileInfo> geminiFiles = FindRecentFiles(Path.Combine(home, ".gemini", "tmp"), "session-*.jsonl", geminiMax);
+                for (int i = 0; i < geminiFiles.Count; i++) geminiParsed.Add(GetOrParseFile(geminiFiles[i], ParseGeminiCliSession));
+            }
+        }
+
+        public static void EnsureRecentSessionsIndexed(int perEngineFiles)
+        {
+            EnsureRecentSessionsIndexed(perEngineFiles, "all");
+        }
+
+        public static void EnsureRecentSessionsIndexed(int perEngineFiles, string engineFilter)
+        {
+            int cap = perEngineFiles <= 0 ? 28 : perEngineFiles;
+            List<ParsedSessionFile> a;
+            List<ParsedSessionFile> c;
+            List<ParsedSessionFile> x;
+            List<ParsedSessionFile> g;
+            IndexRecentSessionFiles(cap, cap, cap, cap, engineFilter, out a, out c, out x, out g);
+        }
+
         public static List<SessionSummary> QuerySessions(string workspaceFilter, string engineFilter, string keyword, int maxCount)
         {
-            AppSettings s = SettingsStore.Load();
-            CollectSnapshot(s);
+            EnsureRecentSessionsIndexed(28, engineFilter);
 
             List<SessionSummary> list = new List<SessionSummary>();
             lock (CacheLock)
@@ -1117,6 +1278,7 @@ namespace AgentDock
                 {
                     if (kv.Value == null || kv.Value.summary == null || kv.Value.summary.messageCount <= 0) continue;
                     SessionSummary sum = kv.Value.summary;
+                    if (string.IsNullOrEmpty(sum.title)) continue;
                     if (!string.IsNullOrEmpty(engineFilter) && !string.Equals(engineFilter, "all", StringComparison.OrdinalIgnoreCase))
                     {
                         if (!string.Equals(sum.engine, engineFilter, StringComparison.OrdinalIgnoreCase)) continue;
@@ -1125,7 +1287,15 @@ namespace AgentDock
                     {
                         string wf = workspaceFilter.Trim().TrimEnd('\\', '/');
                         string cw = (sum.cwd ?? "").Trim().TrimEnd('\\', '/');
-                        if (string.IsNullOrEmpty(cw) || cw.IndexOf(wf, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        bool wsHit = !string.IsNullOrEmpty(cw) && cw.IndexOf(wf, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!wsHit && sum.touchedFiles != null)
+                        {
+                            for (int f = 0; f < sum.touchedFiles.Count; f++)
+                            {
+                                if (sum.touchedFiles[f].IndexOf(wf, StringComparison.OrdinalIgnoreCase) >= 0) { wsHit = true; break; }
+                            }
+                        }
+                        if (!wsHit) continue;
                     }
                     if (!string.IsNullOrEmpty(keyword))
                     {
@@ -1153,12 +1323,19 @@ namespace AgentDock
 
         public static string ReadSessionTurnSlice(string sessionId, int startFromEnd, int count)
         {
-            AppSettings s = SettingsStore.Load();
-            CollectSnapshot(s);
+            EnsureRecentSessionsIndexed(28);
             ParsedSessionFile pf = null;
             lock (CacheLock)
             {
                 SessionById.TryGetValue(sessionId ?? "", out pf);
+            }
+            if (pf == null)
+            {
+                EnsureRecentSessionsIndexed(140);
+                lock (CacheLock)
+                {
+                    SessionById.TryGetValue(sessionId ?? "", out pf);
+                }
             }
             if (pf == null || pf.fullMessages == null || pf.fullMessages.Count == 0)
             {

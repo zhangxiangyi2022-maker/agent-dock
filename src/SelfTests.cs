@@ -113,6 +113,9 @@ namespace AgentDock
             string callRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"agentdock_list_sessions\",\"arguments\":{\"engine\":\"all\",\"limit\":5}}}");
             Assert(callRes.Contains("\"isError\":false") && callRes.Contains("sessions"), "MCP agentdock_list_sessions must execute cleanly");
 
+            string agyWsRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"agentdock_list_sessions\",\"arguments\":{\"workspace_dir\":\"agent-dock\",\"engine\":\"agy\",\"limit\":5}}}");
+            Assert(agyWsRes.Contains("\"isError\":false") && agyWsRes.Contains("sessions"), "MCP agentdock_list_sessions with workspace filter must execute cleanly");
+
             Assert(PluginInstaller.GetStatus() != null, "PluginInstaller status accessible");
             Console.WriteLine("  [PASS] McpServer JSON-RPC 2.0 (initialize, tools/list, tools/call) & Gemini/AGY isolation verified");
             return 0;
