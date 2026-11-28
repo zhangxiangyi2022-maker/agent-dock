@@ -1,0 +1,329 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AgentDock
+{
+    public class TrayAppContext : ApplicationContext
+    {
+        private readonly AppSettings _settings;
+        private readonly WpfDockWindow _dockWindow;
+        private readonly LocalWebServer _webServer;
+        private readonly NotifyIcon _trayIcon;
+        private readonly Icon _programIcon;
+        private readonly System.Windows.Forms.Timer _refreshTimer;
+        private readonly EventWaitHandle _wakeEvent;
+        private readonly ToolStripMenuItem _toggleDockItem;
+        private readonly ToolStripMenuItem _startupItem;
+        private volatile bool _exiting;
+        private bool _shownHideBalloon;
+        private int _refreshInFlight;
+
+        public TrayAppContext(bool startMinimized, EventWaitHandle wakeEvent)
+        {
+            _wakeEvent = wakeEvent;
+            _settings = SettingsStore.Load();
+            _programIcon = CreateAppIcon();
+
+            // Double-click desktop launch opens the sleek expanded Bento Control Center right under the Dynamic Island
+            _dockWindow = new WpfDockWindow(_settings, !startMinimized);
+            _dockWindow.OpenDashboardRequested += OpenDashboard;
+            _dockWindow.QuickHandoffCopyRequested += delegate
+            {
+                QuickHandoffCopy(_dockWindow.CurrentSelectedSessionId);
+            };
+            _dockWindow.QuickLaunchTargetRequested += delegate(string targetEngine, string sessionId)
+            {
+                QuickLaunchTarget(targetEngine, sessionId);
+            };
+            _dockWindow.HideRequested += delegate
+            {
+                _settings.dockVisible = false;
+                SettingsStore.Save(_settings);
+                SyncDockVisibility();
+                if (!_shownHideBalloon)
+                {
+                    _shownHideBalloon = true;
+                    _trayIcon.ShowBalloonTip(2500, "AgentDock 已收起到系统托盘", "双击右下角托盘图标可随时呼出桌面灵动岛。", ToolTipIcon.Info);
+                }
+            };
+            _dockWindow.PositionSaved += delegate(int x, int y)
+            {
+                _settings.dockX = x;
+                _settings.dockY = y;
+                SettingsStore.Save(_settings);
+            };
+
+            _webServer = new LocalWebServer(
+                _settings,
+                delegate(Action act)
+                {
+                    _dockWindow.Dispatcher.Invoke(act);
+                },
+                delegate
+                {
+                    _dockWindow.Dispatcher.BeginInvoke((Action)SyncDockVisibility);
+                },
+                delegate
+                {
+                    _dockWindow.Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        _dockWindow.UpdateSnapshot(_webServer.GetOrCollectSnapshot());
+                        UpdateTrayMenus();
+                    });
+                }
+            );
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add("展开桌面灵动岛控制中心", null, delegate
+            {
+                _settings.dockVisible = true;
+                SettingsStore.Save(_settings);
+                _dockWindow.SetExpanded(true);
+                SyncDockVisibility();
+            });
+            menu.Items.Add("打开大屏工作台 (Workbench)", null, delegate { OpenDashboard(); });
+            _toggleDockItem = new ToolStripMenuItem("显示桌面悬浮灵动岛", null, delegate
+            {
+                _settings.dockVisible = !_settings.dockVisible;
+                SettingsStore.Save(_settings);
+                SyncDockVisibility();
+            });
+            menu.Items.Add(_toggleDockItem);
+            menu.Items.Add("一键脱敏复制最近会话简报", null, delegate { QuickHandoffCopy(""); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("创建桌面快捷方式", null, delegate
+            {
+                bool ok = ShortcutHelper.CreateDesktopShortcut();
+                _trayIcon.ShowBalloonTip(2000, "AgentDock", ok ? "已更新桌面快捷方式。" : "创建快捷方式失败。", ToolTipIcon.Info);
+            });
+            _startupItem = new ToolStripMenuItem("开机自动启动 (静默灵动岛)", null, delegate
+            {
+                ShortcutHelper.SetStartupEnabled(!ShortcutHelper.StartupEnabled());
+                UpdateTrayMenus();
+            });
+            menu.Items.Add(_startupItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出 AgentDock", null, delegate { ExitApplication(); });
+
+            _trayIcon = new NotifyIcon();
+            _trayIcon.Icon = _programIcon;
+            _trayIcon.Text = "AgentDock — 桌面多 AI 灵动岛与互通中枢";
+            _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.Visible = true;
+            _trayIcon.DoubleClick += delegate
+            {
+                _settings.dockVisible = true;
+                SettingsStore.Save(_settings);
+                _dockWindow.SetExpanded(true);
+                SyncDockVisibility();
+            };
+
+            RefreshSnapshotAsync();
+
+            _refreshTimer = new System.Windows.Forms.Timer();
+            _refreshTimer.Interval = 6000;
+            _refreshTimer.Tick += delegate { RefreshSnapshotAsync(); };
+            _refreshTimer.Start();
+
+            if (!startMinimized)
+            {
+                _settings.dockVisible = true;
+            }
+            SyncDockVisibility();
+            StartWakeListener();
+        }
+
+        private void StartWakeListener()
+        {
+            if (_wakeEvent == null) return;
+            Thread t = new Thread(new ThreadStart(delegate
+            {
+                while (!_exiting)
+                {
+                    if (_wakeEvent.WaitOne(500))
+                    {
+                        if (_exiting) break;
+                        try
+                        {
+                            _dockWindow.Dispatcher.BeginInvoke((Action)delegate
+                            {
+                                _settings.dockVisible = true;
+                                SettingsStore.Save(_settings);
+                                _dockWindow.SetExpanded(true);
+                                SyncDockVisibility();
+                            });
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void RefreshSnapshotAsync()
+        {
+            if (Interlocked.CompareExchange(ref _refreshInFlight, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(_settings);
+                    _webServer.SetLatestSnapshot(snap);
+                    if (!_exiting)
+                    {
+                        _dockWindow.Dispatcher.BeginInvoke((Action)delegate
+                        {
+                            _dockWindow.UpdateSnapshot(snap);
+                            UpdateTrayMenus();
+                        });
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshInFlight, 0);
+                }
+            });
+        }
+
+        private void SyncDockVisibility()
+        {
+            if (_settings.dockVisible)
+            {
+                if (!_dockWindow.IsVisible) _dockWindow.Show();
+                _dockWindow.Topmost = _settings.dockTopMost;
+                _dockWindow.Activate();
+            }
+            else
+            {
+                if (_dockWindow.IsVisible) _dockWindow.Hide();
+            }
+            UpdateTrayMenus();
+        }
+
+        private void UpdateTrayMenus()
+        {
+            _toggleDockItem.Checked = _settings.dockVisible;
+            _startupItem.Checked = ShortcutHelper.StartupEnabled();
+        }
+
+        private void QuickHandoffCopy(string sessionId)
+        {
+            try
+            {
+                DesktopSnapshot snap = _webServer.GetOrCollectSnapshot();
+                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, sessionId ?? "", true, "");
+                Clipboard.SetText(rr.text);
+                string tip = rr.count > 0
+                    ? string.Format("已自动脱敏 {0} 处敏感信息并复制到剪贴板。", rr.count)
+                    : "已复制跨工具交接简报到剪贴板，可直接粘贴继续对话。";
+                _trayIcon.ShowBalloonTip(2200, "交接简报已复制", tip, ToolTipIcon.Info);
+            }
+            catch (Exception ex)
+            {
+                _trayIcon.ShowBalloonTip(2200, "AgentDock 提示", "复制失败: " + ex.Message, ToolTipIcon.Warning);
+            }
+        }
+
+        private void QuickLaunchTarget(string targetEngine, string sessionId)
+        {
+            try
+            {
+                DesktopSnapshot snap = _webServer.GetOrCollectSnapshot();
+                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, sessionId ?? "", true, "");
+                string msg;
+                bool ok = CliResolver.LaunchInteractiveHandoff(targetEngine, _settings.workspaceDir, rr.text, out msg);
+                _trayIcon.ShowBalloonTip(2400, ok ? "已拉起目标 CLI" : "启动提示", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                _trayIcon.ShowBalloonTip(2400, "启动失败", ex.Message, ToolTipIcon.Warning);
+            }
+        }
+
+        public void OpenDashboard()
+        {
+            string url = string.Format("http://127.0.0.1:{0}/#token={1}", _webServer.Port, Uri.EscapeDataString(_webServer.Token));
+            string browser = CliResolver.ExtractEdgeOrChromePath();
+            try
+            {
+                if (!string.IsNullOrEmpty(browser))
+                {
+                    string profileDir = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "AgentDock",
+                        "app-profile"
+                    );
+                    if (!System.IO.Directory.Exists(profileDir)) System.IO.Directory.CreateDirectory(profileDir);
+
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = browser;
+                    psi.Arguments = "--user-data-dir=" + CliResolver.QuoteArg(profileDir)
+                        + " --no-first-run --no-default-browser-check --window-size=1220,840 --app="
+                        + CliResolver.QuoteArg(url);
+                    psi.UseShellExecute = false;
+                    Process.Start(psi);
+                    return;
+                }
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch
+            {
+            }
+        }
+
+        private static Icon CreateAppIcon()
+        {
+            try
+            {
+                string pubDir = Environment.GetEnvironmentVariable("AGENTDOCK_PUBLIC_DIR");
+                if (string.IsNullOrEmpty(pubDir))
+                {
+                    string root = Environment.GetEnvironmentVariable("AGENTDOCK_ROOT");
+                    if (!string.IsNullOrEmpty(root)) pubDir = System.IO.Path.Combine(root, "public");
+                }
+                if (!string.IsNullOrEmpty(pubDir))
+                {
+                    string icoPath = System.IO.Path.Combine(pubDir, "agentdock.ico");
+                    if (System.IO.File.Exists(icoPath))
+                    {
+                        return new Icon(icoPath, 32, 32);
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(37, 99, 235), Color.FromArgb(6, 182, 212), 45f))
+                {
+                    g.FillEllipse(bg, 1, 1, 30, 30);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        private void ExitApplication()
+        {
+            _exiting = true;
+            try { _refreshTimer.Stop(); } catch { }
+            try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
+            try { _dockWindow.Close(); } catch { }
+            try { _webServer.Dispose(); } catch { }
+            ExitThread();
+        }
+    }
+}

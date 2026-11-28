@@ -1,0 +1,76 @@
+param(
+    [switch]$SelfTest,
+    [switch]$Minimized,
+    [switch]$Dock,
+    [string]$RenderDockPreview = "",
+    [string]$RenderFlyoutPreview = ""
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$env:AGENTDOCK_ROOT = $root
+$env:AGENTDOCK_PUBLIC_DIR = Join-Path $root "public"
+
+$refs = @(
+    "System.dll",
+    "System.Core.dll",
+    "System.Drawing.dll",
+    "System.Windows.Forms.dll",
+    "System.Web.Extensions.dll",
+    "WindowsBase",
+    "PresentationCore",
+    "PresentationFramework",
+    "System.Xaml"
+)
+
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
+
+$csNames = @(
+    "src\Models.cs",
+    "src\Redactor.cs",
+    "src\SettingsStore.cs",
+    "src\ShortcutHelper.cs",
+    "src\CliResolver.cs",
+    "src\TelemetryScanner.cs",
+    "src\WpfDockWindow.cs",
+    "src\LocalWebServer.cs",
+    "src\TrayAppContext.cs",
+    "src\SelfTests.cs",
+    "src\Program.cs"
+)
+
+$paths = @()
+foreach ($n in $csNames) {
+    $paths += (Join-Path $root $n)
+}
+
+Add-Type -Path $paths -ReferencedAssemblies $refs
+
+$cliArgs = New-Object System.Collections.Generic.List[string]
+if ($SelfTest) { $cliArgs.Add("--self-test") }
+if ($Minimized) { $cliArgs.Add("--minimized") }
+if ($Dock) { $cliArgs.Add("--dock") }
+if (-not [string]::IsNullOrEmpty($RenderDockPreview)) {
+    $cliArgs.Add("--render-dock-preview")
+    $cliArgs.Add($RenderDockPreview)
+}
+if (-not [string]::IsNullOrEmpty($RenderFlyoutPreview)) {
+    $cliArgs.Add("--render-flyout-preview")
+    $cliArgs.Add($RenderFlyoutPreview)
+}
+
+$logDir = Join-Path $env:LOCALAPPDATA "AgentDock"
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
+$errLog = Join-Path $logDir "last-error.log"
+
+try {
+    $code = [AgentDock.Program]::Main($cliArgs.ToArray())
+    exit $code
+} catch {
+    $msg = "$(Get-Date -Format o)`n$($_.Exception.ToString())"
+    Set-Content -Path $errLog -Value $msg -Encoding UTF8
+    if ($SelfTest) {
+        Write-Error $msg
+    }
+    exit 1
+}
