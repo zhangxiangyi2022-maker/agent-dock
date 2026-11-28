@@ -57,11 +57,8 @@ function playForceTouchTaptic(isRelease) {
   }
 }
 
-const ambientOrbs = [
-  { rx: 0.16, ry: 0.18, ampX: 0.08, ampY: 0.07, freqX: 0.28, freqY: 0.24, phase: 0.3, radius: 0.42, light: [165, 206, 252], dark: [28, 64, 142] },
-  { rx: 0.82, ry: 0.22, ampX: 0.07, ampY: 0.09, freqX: 0.23, freqY: 0.30, phase: 2.1, radius: 0.40, light: [204, 215, 248], dark: [46, 56, 118] },
-  { rx: 0.48, ry: 0.84, ampX: 0.10, ampY: 0.07, freqX: 0.21, freqY: 0.26, phase: 3.9, radius: 0.38, light: [168, 228, 232], dark: [18, 78, 110] },
-];
+// Clean Subtle Optical Specular Controller (zero colorful background blobs!)
+const ambientOrbs = [];
 
 const ripples = [];
 

@@ -30,30 +30,28 @@
 
 ## 界面预览
 
-### 1. 默认极简工具风 — 跨端无损接力 (`cc-switch` Clean Mode)
+### 1. 原生 Windows DWM 真透明桌面主窗口（直接透出真实桌面壁纸，支持 4 档通透度一键调节）
+<p align="center">
+  <img src="assets/preview-crystal-studio.png" alt="AgentDock Native DWM Transparent Crystal Studio" width="100%" />
+</p>
+
+### 2. 桌面顶部透明悬浮条 & 下拉面板 (Native WPF DWM Blur)
+<p align="center">
+  <img src="assets/preview-island.png" alt="AgentDock Sheer Desktop Bar" width="540" />
+</p>
+<p align="center">
+  <img src="assets/preview-flyout.png" alt="AgentDock Sheer Desktop Popover" width="460" />
+</p>
+
+### 3. 纯净实底 `cc-switch` 极简双栏模式（浅色 / 引擎列表 / 深色）
 <p align="center">
   <img src="assets/preview-light.png" alt="AgentDock Clean Minimal Handoff View" width="100%" />
 </p>
-
-### 2. 引擎与 5h 容量列表 + 深色模式
 <p align="center">
   <img src="assets/preview-engines.png" alt="AgentDock Engines and 5h Quota List" width="100%" />
 </p>
 <p align="center">
   <img src="assets/preview-dark.png" alt="AgentDock Clean Dark Mode" width="100%" />
-</p>
-
-### 3. 桌面顶部悬浮状态条 & 快捷面板 (Native WPF)
-<p align="center">
-  <img src="assets/preview-island.png" alt="AgentDock Compact Desktop Bar" width="540" />
-</p>
-<p align="center">
-  <img src="assets/preview-flyout.png" alt="AgentDock Clean Desktop Popover" width="460" />
-</p>
-
-### 4. 可选皮肤：一键切换「iOS 26 液态玻璃」模式
-<p align="center">
-  <img src="assets/preview-liquid.png" alt="AgentDock Optional Liquid Glass Skin" width="100%" />
 </p>
 
 ---

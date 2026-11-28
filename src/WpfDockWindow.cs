@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
@@ -12,15 +11,11 @@ namespace AgentDock
 {
     public class WpfDockWindow : Window
     {
-        private class TrackedGlassLens
+        private class TrackedPill
         {
-            public Border OuterBorder;
+            public Border Box;
             public RadialGradientBrush RimBrush;
-            public RadialGradientBrush GlareBrush;
             public ScaleTransform ScaleTf;
-            public TranslateTransform TranslateTf;
-            public double Radius;
-            public bool Pressable;
             public bool IsPressed;
             public double CurScale = 1.0;
             public double VelScale;
@@ -31,22 +26,22 @@ namespace AgentDock
 
         private DesktopSnapshot _snapshot;
         private bool _expanded;
-        private string _skin = "minimal";
+        private string _skin = "liquid";
+        private int _glassOpacity = 26;
         private int _selectedSessionIndex;
-        private readonly Border _outerRoot;
+
+        private readonly Border _shellRoot;
+        private readonly RadialGradientBrush _shellRimBrush;
+        private readonly RadialGradientBrush _shellGlareBrush;
         private readonly StackPanel _mainStack;
-        private readonly Border _pillBorder;
         private readonly StackPanel _islandEnginesPanel;
         private readonly TextBlock _expandBtnLabel;
         private readonly Path _expandChevron;
-        private readonly Border _flyoutSheet;
-        private readonly StackPanel _flyoutContent;
-        private readonly List<TrackedGlassLens> _trackedLenses = new List<TrackedGlassLens>();
-        private TrackedGlassLens _pillLens;
-        private TrackedGlassLens _sheetLens;
+        private readonly StackPanel _flyoutPanel;
+        private readonly List<TrackedPill> _trackedPills = new List<TrackedPill>();
         private ImageSource _iconSource;
 
-        private Point _smoothCursor = new Point(190, 22);
+        private Point _smoothCursor = new Point(190, 20);
         private double _cursorVx;
         private double _cursorVy;
         private bool _renderingHooked;
@@ -59,10 +54,8 @@ namespace AgentDock
 
         public WpfDockWindow(AppSettings settings, bool startExpanded)
         {
-            Title = "AgentDock";
-            WindowStyle = WindowStyle.None;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
+            Title = "AgentDock Bar";
+            DwmGlassHelper.ConfigureCrystalWindow(this, false);
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
             SizeToContent = SizeToContent.WidthAndHeight;
@@ -70,21 +63,47 @@ namespace AgentDock
             UseLayoutRounding = true;
             SnapsToDevicePixels = true;
             FontFamily = SansFont;
+
             _expanded = startExpanded;
-            _skin = (settings != null && settings.uiSkin == "liquid") ? "liquid" : "minimal";
+            if (settings != null)
+            {
+                _skin = settings.uiSkin == "minimal" ? "minimal" : "liquid";
+                _glassOpacity = Math.Max(8, Math.Min(98, settings.glassOpacity > 0 ? settings.glassOpacity : 26));
+            }
             _iconSource = LoadAppIconSource();
 
-            _mainStack = new StackPanel
+            _shellRimBrush = new RadialGradientBrush
             {
-                Orientation = Orientation.Vertical,
-                Margin = new Thickness(20, 14, 20, 24)
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(120, 14),
+                GradientOrigin = new Point(120, 14),
+                RadiusX = 220,
+                RadiusY = 220
             };
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(235, 255, 255, 255), 0.0));
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(120, 186, 230, 253), 0.28));
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(42, 255, 255, 255), 1.0));
 
-            // 1. Clean Compact Top Status Strip
-            _pillLens = CreateSurfaceContainer(new CornerRadius(18), new Thickness(10, 5, 8, 5), 190.0, true, false);
-            _pillBorder = _pillLens.OuterBorder;
-            _pillBorder.HorizontalAlignment = HorizontalAlignment.Center;
-            _pillBorder.MouseLeftButtonDown += OnPillMouseLeftButtonDown;
+            _shellGlareBrush = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(120, 14),
+                GradientOrigin = new Point(120, 14),
+                RadiusX = 160,
+                RadiusY = 120
+            };
+            _shellGlareBrush.GradientStops.Add(new GradientStop(Color.FromArgb(34, 255, 255, 255), 0.0));
+            _shellGlareBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+
+            _mainStack = new StackPanel { Orientation = Orientation.Vertical };
+
+            // Top Compact Bar Row (Zero heavy background board — floats directly on DWM Desktop Blur!)
+            Border topBar = new Border
+            {
+                Padding = new Thickness(12, 7, 10, 7),
+                Background = Brushes.Transparent
+            };
+            topBar.MouseLeftButtonDown += OnTopBarMouseLeftButtonDown;
 
             StackPanel barRow = new StackPanel
             {
@@ -99,7 +118,7 @@ namespace AgentDock
                     Source = _iconSource,
                     Width = 22,
                     Height = 20,
-                    Margin = new Thickness(2, 0, 8, 0),
+                    Margin = new Thickness(0, 0, 9, 0),
                     Stretch = Stretch.Uniform
                 };
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
@@ -117,12 +136,12 @@ namespace AgentDock
             {
                 Width = 1,
                 Height = 14,
-                Margin = new Thickness(8, 0, 8, 0),
-                Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255))
+                Margin = new Thickness(9, 0, 9, 0),
+                Background = new SolidColorBrush(Color.FromArgb(45, 255, 255, 255))
             });
 
-            Button copyBtn = MakeCleanActionPill(
-                MakeStrokeIcon("M5 9.5H3.8C3.08 9.5 2.5 8.92 2.5 8.2V3.8C2.5 3.08 3.08 2.5 3.8 2.5H8.2C8.92 2.5 9.5 3.08 9.5 3.8V5 M6.8 6.5H11.2C11.92 6.5 12.5 7.08 12.5 7.8V12.2C12.5 12.92 11.92 13.5 11.2 13.5H6.8C6.08 13.5 5.5 12.92 5.5 12.2V7.8C5.5 7.08 6.08 6.5 6.8 6.5Z", 12.5, Color.FromRgb(228, 228, 231)),
+            Button copyBtn = MakeSheerPillButton(
+                MakeStrokeIcon("M5 9.5H3.8C3.08 9.5 2.5 8.92 2.5 8.2V3.8C2.5 3.08 3.08 2.5 3.8 2.5H8.2C8.92 2.5 9.5 3.08 9.5 3.8V5 M6.8 6.5H11.2C11.92 6.5 12.5 7.08 12.5 7.8V12.2C12.5 12.92 11.92 13.5 11.2 13.5H6.8C6.08 13.5 5.5 12.92 5.5 12.2V7.8C5.5 7.08 6.08 6.5 6.8 6.5Z", 12.5, Colors.White),
                 new Thickness(7, 4.5, 7, 4.5),
                 false
             );
@@ -135,24 +154,37 @@ namespace AgentDock
             };
             barRow.Children.Add(copyBtn);
 
+            Button openWinBtn = MakeSheerPillButton(
+                new TextBlock { Text = "主界面", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White },
+                new Thickness(9, 4.5, 9, 4.5),
+                false
+            );
+            openWinBtn.Margin = new Thickness(0, 0, 5, 0);
+            openWinBtn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                e.Handled = true;
+                if (OpenDashboardRequested != null) OpenDashboardRequested();
+            };
+            barRow.Children.Add(openWinBtn);
+
             StackPanel toggleInner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _expandBtnLabel = new TextBlock
             {
-                Text = _expanded ? "收起" : "面板",
+                Text = _expanded ? "收起" : "展开",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromRgb(244, 244, 245)),
+                Foreground = Brushes.White,
                 Margin = new Thickness(0, 0, 4, 0)
             };
             _expandChevron = MakeStrokeIcon(
                 _expanded ? "M3.5 9.5L7.5 5.5L11.5 9.5" : "M3.5 5.5L7.5 9.5L11.5 5.5",
                 9.5,
-                Color.FromRgb(212, 212, 216)
+                Colors.White
             );
             toggleInner.Children.Add(_expandBtnLabel);
             toggleInner.Children.Add(_expandChevron);
 
-            Button expandBtn = MakeCleanActionPill(toggleInner, new Thickness(10, 4.5, 8, 4.5), true);
+            Button expandBtn = MakeSheerPillButton(toggleInner, new Thickness(9.5, 4.5, 8, 4.5), true);
             expandBtn.Click += delegate(object s, RoutedEventArgs e)
             {
                 e.Handled = true;
@@ -160,23 +192,35 @@ namespace AgentDock
             };
             barRow.Children.Add(expandBtn);
 
-            SetSurfaceContent(_pillLens, barRow);
-            _mainStack.Children.Add(_pillBorder);
+            topBar.Child = barRow;
+            _mainStack.Children.Add(topBar);
 
-            // 2. Clean cc-switch Style Divider-List Popover (Zero Card Clutter!)
-            _sheetLens = CreateSurfaceContainer(new CornerRadius(14), new Thickness(0), 260.0, true, false);
-            _flyoutSheet = _sheetLens.OuterBorder;
-            _flyoutSheet.Width = 408;
-            _flyoutSheet.Margin = new Thickness(0, 8, 0, 0);
-            _flyoutSheet.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
+            // Expandable Section (Seamless part of the exact same sheer DWM glass pane — NO second backing board!)
+            _flyoutPanel = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed
+            };
+            _mainStack.Children.Add(_flyoutPanel);
 
-            _flyoutContent = new StackPanel { Orientation = Orientation.Vertical };
-            SetSurfaceContent(_sheetLens, _flyoutContent);
-            _mainStack.Children.Add(_flyoutSheet);
+            Grid layers = new Grid();
+            layers.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Background = _shellGlareBrush,
+                IsHitTestVisible = false
+            });
+            layers.Children.Add(_mainStack);
 
-            _outerRoot = new Border { Background = Brushes.Transparent, Child = _mainStack };
-            Content = _outerRoot;
+            _shellRoot = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Child = layers
+            };
+            Content = _shellRoot;
 
+            ApplyShellMaterial();
             RebuildVisuals();
 
             Loaded += delegate { SyncRenderLoop(); };
@@ -184,7 +228,7 @@ namespace AgentDock
             IsVisibleChanged += delegate { SyncRenderLoop(); };
 
             Rect work = SystemParameters.WorkArea;
-            double estW = 448;
+            double estW = 440;
             if (settings != null && settings.dockX >= work.Left && settings.dockX <= work.Right - 220
                 && settings.dockY >= work.Top && settings.dockY <= work.Bottom - 80)
             {
@@ -194,7 +238,7 @@ namespace AgentDock
             else
             {
                 Left = work.Left + (work.Width - estW) / 2.0;
-                Top = work.Top + 6;
+                Top = work.Top + 8;
             }
         }
 
@@ -203,9 +247,20 @@ namespace AgentDock
             get { return _skin == "liquid"; }
         }
 
+        private void ApplyShellMaterial()
+        {
+            // Convert glassOpacity percentage [8..98] into sheer smoked crystal alpha [20..250]
+            int pct = IsLiquidSkin ? _glassOpacity : Math.Max(_glassOpacity, 88);
+            byte alpha = (byte)Math.Max(18, Math.Min(248, (int)Math.Round(pct * 2.55)));
+            _shellRoot.Background = new SolidColorBrush(Color.FromArgb(alpha, 12, 15, 22));
+            _shellRoot.BorderBrush = IsLiquidSkin
+                ? (Brush)_shellRimBrush
+                : (Brush)new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
+            _shellGlareBrush.Opacity = IsLiquidSkin ? 0.85 : 0.0;
+        }
+
         private void SyncRenderLoop()
         {
-            // In minimal cc-switch mode: ZERO continuous background VSync loop!
             HookRenderLoop(IsVisible && IsLiquidSkin);
         }
 
@@ -223,242 +278,112 @@ namespace AgentDock
             }
         }
 
-        private TrackedGlassLens CreateSurfaceContainer(
-            CornerRadius radius,
-            Thickness innerPadding,
-            double lightRadius,
-            bool elevated,
-            bool pressable)
-        {
-            RadialGradientBrush rim = new RadialGradientBrush
-            {
-                MappingMode = BrushMappingMode.Absolute,
-                Center = new Point(80, 12),
-                GradientOrigin = new Point(80, 12),
-                RadiusX = lightRadius,
-                RadiusY = lightRadius
-            };
-            rim.GradientStops.Add(new GradientStop(Color.FromArgb(245, 255, 255, 255), 0.0));
-            rim.GradientStops.Add(new GradientStop(Color.FromArgb(145, 147, 212, 255), 0.25));
-            rim.GradientStops.Add(new GradientStop(Color.FromArgb(38, 255, 255, 255), 1.0));
-
-            RadialGradientBrush glare = new RadialGradientBrush
-            {
-                MappingMode = BrushMappingMode.Absolute,
-                Center = new Point(80, 12),
-                GradientOrigin = new Point(80, 12),
-                RadiusX = lightRadius * 0.68,
-                RadiusY = lightRadius * 0.55,
-                Opacity = 0.0
-            };
-            glare.GradientStops.Add(new GradientStop(Color.FromArgb(44, 255, 255, 255), 0.0));
-            glare.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
-
-            Border outer = new Border
-            {
-                CornerRadius = radius,
-                BorderThickness = new Thickness(1)
-            };
-
-            if (elevated)
-            {
-                outer.Effect = new DropShadowEffect
-                {
-                    Color = Color.FromRgb(0, 0, 0),
-                    BlurRadius = 22,
-                    ShadowDepth = 8,
-                    Opacity = 0.42
-                };
-            }
-
-            Grid layers = new Grid();
-            Border glareLayer = new Border
-            {
-                CornerRadius = radius,
-                Background = glare,
-                IsHitTestVisible = false
-            };
-            layers.Children.Add(glareLayer);
-
-            Border contentSlot = new Border
-            {
-                Padding = innerPadding,
-                Background = Brushes.Transparent
-            };
-            layers.Children.Add(contentSlot);
-            outer.Child = layers;
-
-            ScaleTransform st = new ScaleTransform(1.0, 1.0);
-            TranslateTransform tt = new TranslateTransform(0, 0);
-            if (pressable)
-            {
-                outer.RenderTransformOrigin = new Point(0.5, 0.5);
-                TransformGroup tg = new TransformGroup();
-                tg.Children.Add(st);
-                tg.Children.Add(tt);
-                outer.RenderTransform = tg;
-            }
-
-            TrackedGlassLens lens = new TrackedGlassLens
-            {
-                OuterBorder = outer,
-                RimBrush = rim,
-                GlareBrush = glare,
-                ScaleTf = st,
-                TranslateTf = tt,
-                Radius = lightRadius,
-                Pressable = pressable
-            };
-
-            ApplySkinToSurface(lens, false);
-
-            if (pressable)
-            {
-                AttachPressBehavior(outer, lens);
-            }
-
-            return lens;
-        }
-
-        private void ApplySkinToSurface(TrackedGlassLens lens, bool accent)
-        {
-            if (lens == null || lens.OuterBorder == null) return;
-            if (IsLiquidSkin)
-            {
-                lens.OuterBorder.CornerRadius = lens == _pillLens ? new CornerRadius(24)
-                    : (lens == _sheetLens ? new CornerRadius(22) : new CornerRadius(999));
-                lens.OuterBorder.Background = accent
-                    ? (Brush)MakeVerticalFade(Color.FromArgb(198, 37, 99, 235), Color.FromArgb(165, 29, 78, 216))
-                    : (Brush)MakeVerticalFade(Color.FromArgb(208, 17, 22, 34), Color.FromArgb(188, 10, 14, 24));
-                lens.OuterBorder.BorderBrush = lens.RimBrush;
-                lens.GlareBrush.Opacity = 0.75;
-            }
-            else
-            {
-                // cc-switch / shadcn crisp dark-zinc native tool surface
-                lens.OuterBorder.CornerRadius = lens == _pillLens ? new CornerRadius(12)
-                    : (lens == _sheetLens ? new CornerRadius(12) : new CornerRadius(7));
-                lens.OuterBorder.Background = accent
-                    ? (Brush)new SolidColorBrush(Color.FromRgb(39, 39, 42))
-                    : (Brush)new SolidColorBrush(lens == _pillLens || lens == _sheetLens
-                        ? Color.FromArgb(248, 17, 17, 20)
-                        : Color.FromRgb(28, 28, 32));
-                lens.OuterBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(46, 46, 52));
-                lens.GlareBrush.Opacity = 0.0;
-            }
-        }
-
-        private void AttachPressBehavior(UIElement el, TrackedGlassLens lens)
-        {
-            el.PreviewMouseLeftButtonDown += delegate
-            {
-                lens.IsPressed = true;
-                if (!IsLiquidSkin)
-                {
-                    lens.ScaleTf.ScaleX = 0.96;
-                    lens.ScaleTf.ScaleY = 0.95;
-                }
-            };
-            el.PreviewMouseLeftButtonUp += delegate
-            {
-                lens.IsPressed = false;
-                lens.VelScale += 0.065;
-                if (!IsLiquidSkin)
-                {
-                    lens.ScaleTf.ScaleX = 1.0;
-                    lens.ScaleTf.ScaleY = 1.0;
-                }
-            };
-            el.MouseLeave += delegate
-            {
-                lens.IsPressed = false;
-                if (!IsLiquidSkin)
-                {
-                    lens.ScaleTf.ScaleX = 1.0;
-                    lens.ScaleTf.ScaleY = 1.0;
-                }
-            };
-        }
-
-        private static void SetSurfaceContent(TrackedGlassLens lens, UIElement content)
-        {
-            Grid g = lens.OuterBorder.Child as Grid;
-            if (g != null && g.Children.Count >= 2)
-            {
-                Border slot = g.Children[1] as Border;
-                if (slot != null) slot.Child = content;
-            }
-        }
-
         private void OnFrameRender(object sender, EventArgs e)
         {
             if (!IsVisible || !IsLiquidSkin) return;
             try
             {
-                System.Drawing.Point screenPt = System.Windows.Forms.Control.MousePosition;
-                Point targetWinPt = PointFromScreen(new Point(screenPt.X, screenPt.Y));
-                StepLiquidFrame(targetWinPt);
+                System.Drawing.Point sp = System.Windows.Forms.Control.MousePosition;
+                Point winPt = PointFromScreen(new Point(sp.X, sp.Y));
+                StepPhysics(winPt);
             }
-            catch
-            {
-            }
+            catch { }
         }
 
-        private void StepLiquidFrame(Point targetWinPt)
+        public void StepPhysics(Point winPt)
         {
-            _cursorVx = (_cursorVx + (targetWinPt.X - _smoothCursor.X) * 0.25) * 0.70;
-            _cursorVy = (_cursorVy + (targetWinPt.Y - _smoothCursor.Y) * 0.25) * 0.70;
+            _cursorVx = (_cursorVx + (winPt.X - _smoothCursor.X) * 0.26) * 0.68;
+            _cursorVy = (_cursorVy + (winPt.Y - _smoothCursor.Y) * 0.26) * 0.68;
             _smoothCursor.X += _cursorVx;
             _smoothCursor.Y += _cursorVy;
 
-            UpdateLensOptical(_pillLens);
-            if (_flyoutSheet.Visibility == Visibility.Visible)
+            _shellRimBrush.Center = _smoothCursor;
+            _shellRimBrush.GradientOrigin = _smoothCursor;
+            _shellGlareBrush.Center = _smoothCursor;
+            _shellGlareBrush.GradientOrigin = _smoothCursor;
+
+            for (int i = 0; i < _trackedPills.Count; i++)
             {
-                UpdateLensOptical(_sheetLens);
-            }
-            for (int i = 0; i < _trackedLenses.Count; i++)
-            {
-                UpdateLensOptical(_trackedLenses[i]);
-            }
-        }
+                TrackedPill tp = _trackedPills[i];
+                if (tp.Box == null || !tp.Box.IsVisible) continue;
+                try
+                {
+                    Point lp = TranslatePoint(_smoothCursor, tp.Box);
+                    tp.RimBrush.Center = lp;
+                    tp.RimBrush.GradientOrigin = lp;
+                }
+                catch { }
 
-        private void UpdateLensOptical(TrackedGlassLens lens)
-        {
-            if (lens == null || lens.OuterBorder == null || !lens.OuterBorder.IsVisible) return;
-            double w = lens.OuterBorder.ActualWidth;
-            double h = lens.OuterBorder.ActualHeight;
-            if (w <= 1 || h <= 1) return;
-
-            Point localPt;
-            try { localPt = TranslatePoint(_smoothCursor, lens.OuterBorder); }
-            catch { return; }
-
-            lens.RimBrush.Center = localPt;
-            lens.RimBrush.GradientOrigin = localPt;
-            lens.GlareBrush.Center = localPt;
-            lens.GlareBrush.GradientOrigin = localPt;
-
-            if (lens.Pressable)
-            {
-                double targetS = lens.IsPressed ? 0.935 : 1.0;
-                lens.VelScale = (lens.VelScale + (targetS - lens.CurScale) * 0.30) * 0.64;
-                lens.CurScale += lens.VelScale;
-                lens.ScaleTf.ScaleX = lens.CurScale;
-                lens.ScaleTf.ScaleY = lens.CurScale;
-                lens.TranslateTf.Y = lens.IsPressed ? 1.2 : 0.0;
+                double targetS = tp.IsPressed ? 0.93 : 1.0;
+                tp.VelScale = (tp.VelScale + (targetS - tp.CurScale) * 0.32) * 0.62;
+                tp.CurScale += tp.VelScale;
+                tp.ScaleTf.ScaleX = tp.CurScale;
+                tp.ScaleTf.ScaleY = tp.CurScale;
             }
         }
 
-        private static LinearGradientBrush MakeVerticalFade(Color top, Color bottom)
+        private Button MakeSheerPillButton(UIElement content, Thickness pad, bool accent)
         {
-            LinearGradientBrush b = new LinearGradientBrush
+            RadialGradientBrush rim = new RadialGradientBrush
             {
-                StartPoint = new Point(0, 0),
-                EndPoint = new Point(0, 1)
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(30, 8),
+                GradientOrigin = new Point(30, 8),
+                RadiusX = 75,
+                RadiusY = 75
             };
-            b.GradientStops.Add(new GradientStop(top, 0.0));
-            b.GradientStops.Add(new GradientStop(bottom, 1.0));
-            return b;
+            rim.GradientStops.Add(new GradientStop(Color.FromArgb(220, 255, 255, 255), 0.0));
+            rim.GradientStops.Add(new GradientStop(Color.FromArgb(45, 255, 255, 255), 1.0));
+
+            ScaleTransform st = new ScaleTransform(1.0, 1.0);
+            Border box = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Padding = pad,
+                Background = new SolidColorBrush(accent
+                    ? Color.FromArgb(175, 37, 99, 235)
+                    : Color.FromArgb(26, 255, 255, 255)),
+                BorderBrush = rim,
+                BorderThickness = new Thickness(0.9),
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = st,
+                Child = content
+            };
+
+            TrackedPill tp = new TrackedPill { Box = box, RimBrush = rim, ScaleTf = st };
+            _trackedPills.Add(tp);
+
+            Button btn = new Button
+            {
+                Cursor = Cursors.Hand,
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                Padding = new Thickness(0)
+            };
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            tpl.VisualTree = cp;
+            btn.Template = tpl;
+            btn.Content = box;
+
+            btn.PreviewMouseLeftButtonDown += delegate
+            {
+                tp.IsPressed = true;
+                if (!IsLiquidSkin) { st.ScaleX = 0.95; st.ScaleY = 0.95; }
+            };
+            btn.PreviewMouseLeftButtonUp += delegate
+            {
+                tp.IsPressed = false;
+                tp.VelScale += 0.065;
+                if (!IsLiquidSkin) { st.ScaleX = 1.0; st.ScaleY = 1.0; }
+            };
+            btn.MouseLeave += delegate
+            {
+                tp.IsPressed = false;
+                if (!IsLiquidSkin) { st.ScaleX = 1.0; st.ScaleY = 1.0; }
+            };
+
+            return btn;
         }
 
         private static Path MakeStrokeIcon(string miniPathData, double size, Color strokeColor)
@@ -478,35 +403,12 @@ namespace AgentDock
             };
         }
 
-        private Button MakeCleanActionPill(UIElement content, Thickness pad, bool accent)
-        {
-            TrackedGlassLens lens = CreateSurfaceContainer(new CornerRadius(7), pad, 85.0, false, true);
-            ApplySkinToSurface(lens, accent);
-            SetSurfaceContent(lens, content);
-            _trackedLenses.Add(lens);
-
-            Button btn = new Button
-            {
-                Cursor = Cursors.Hand,
-                BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
-                Padding = new Thickness(0)
-            };
-            ControlTemplate tpl = new ControlTemplate(typeof(Button));
-            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            tpl.VisualTree = cp;
-            btn.Template = tpl;
-            btn.Content = lens.OuterBorder;
-            AttachPressBehavior(btn, lens);
-            return btn;
-        }
-
         public void SetExpanded(bool expanded)
         {
             _expanded = expanded;
-            _expandBtnLabel.Text = _expanded ? "收起" : "面板";
+            _expandBtnLabel.Text = _expanded ? "收起" : "展开";
             _expandChevron.Data = Geometry.Parse(_expanded ? "M3.5 9.5L7.5 5.5L11.5 9.5" : "M3.5 5.5L7.5 9.5L11.5 5.5");
-            _flyoutSheet.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
+            _flyoutPanel.Visibility = _expanded ? Visibility.Visible : Visibility.Collapsed;
         }
 
         public void UpdateSnapshot(DesktopSnapshot snap)
@@ -515,17 +417,15 @@ namespace AgentDock
             if (snap != null && snap.settings != null)
             {
                 Topmost = snap.settings.dockTopMost;
-                string nextSkin = snap.settings.uiSkin == "liquid" ? "liquid" : "minimal";
-                if (nextSkin != _skin)
-                {
-                    _skin = nextSkin;
-                    SyncRenderLoop();
-                }
+                _skin = snap.settings.uiSkin == "minimal" ? "minimal" : "liquid";
+                _glassOpacity = Math.Max(8, Math.Min(98, snap.settings.glassOpacity > 0 ? snap.settings.glassOpacity : 26));
+                ApplyShellMaterial();
+                SyncRenderLoop();
             }
             RebuildVisuals();
         }
 
-        private void OnPillMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        private void OnTopBarMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             if (e.ClickCount == 2)
             {
@@ -541,9 +441,7 @@ namespace AgentDock
                     PositionSaved((int)Math.Round(Left), (int)Math.Round(Top));
                 }
             }
-            catch
-            {
-            }
+            catch { }
         }
 
         private static string FormatTokensShort(long n)
@@ -583,9 +481,7 @@ namespace AgentDock
                     }
                 }
             }
-            catch
-            {
-            }
+            catch { }
             return null;
         }
 
@@ -606,29 +502,20 @@ namespace AgentDock
 
         private void RebuildVisuals()
         {
-            if (_trackedLenses.Count > 2)
+            if (_trackedPills.Count > 3)
             {
-                _trackedLenses.RemoveRange(2, _trackedLenses.Count - 2);
-            }
-            ApplySkinToSurface(_pillLens, false);
-            ApplySkinToSurface(_sheetLens, false);
-            if (_trackedLenses.Count >= 2)
-            {
-                ApplySkinToSurface(_trackedLenses[0], false);
-                ApplySkinToSurface(_trackedLenses[1], true);
+                _trackedPills.RemoveRange(3, _trackedPills.Count - 3);
             }
 
             List<EngineTelemetry> engines = GetEffectiveEngines();
 
-            // A. Clean Inline Status Strip Items (Zero heavy bubble boxes!)
             _islandEnginesPanel.Children.Clear();
             for (int i = 0; i < engines.Count && i < 4; i++)
             {
                 EngineTelemetry eng = engines[i];
                 Border item = new Border
                 {
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(7, 3.5, 7, 3.5),
+                    Padding = new Thickness(6, 3, 6, 3),
                     Margin = new Thickness(0, 0, i < 3 ? 2 : 0, 0),
                     Background = Brushes.Transparent,
                     Cursor = Cursors.Hand
@@ -640,111 +527,46 @@ namespace AgentDock
                 };
 
                 StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                Ellipse dot = new Ellipse
+                row.Children.Add(new Ellipse
                 {
                     Width = 6,
                     Height = 6,
                     Margin = new Thickness(0, 0, 5, 0),
                     Fill = new SolidColorBrush(!eng.available
-                        ? Color.FromRgb(82, 82, 91)
-                        : (eng.isRunning ? Color.FromRgb(16, 185, 129) : Color.FromRgb(113, 113, 122)))
-                };
-                row.Children.Add(dot);
-
+                        ? Color.FromArgb(110, 161, 161, 170)
+                        : (eng.isRunning ? Color.FromRgb(52, 211, 153) : Color.FromArgb(160, 212, 212, 216)))
+                });
                 row.Children.Add(new TextBlock
                 {
                     Text = eng.shortName ?? eng.id,
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Color.FromRgb(244, 244, 245)),
+                    Foreground = Brushes.White,
                     Margin = new Thickness(0, 0, 4, 0)
                 });
-
                 row.Children.Add(new TextBlock
                 {
                     Text = !eng.available ? "--" : string.Format("{0}%", eng.quotaPercent),
                     FontSize = 11,
-                    FontWeight = FontWeights.Medium,
+                    FontWeight = FontWeights.SemiBold,
                     Foreground = new SolidColorBrush(eng.quotaPercent >= 85
-                        ? Color.FromRgb(251, 191, 36)
-                        : Color.FromRgb(161, 161, 170))
+                        ? Color.FromRgb(253, 224, 71)
+                        : Color.FromArgb(215, 244, 244, 245))
                 });
-
                 item.Child = row;
                 _islandEnginesPanel.Children.Add(item);
             }
 
-            // B. Clean cc-switch Style Divider-Row Popover (No nested card clutter!)
-            _flyoutContent.Children.Clear();
+            // Expanded sheer divider rows (NO inner opaque card backgrounds!)
+            _flyoutPanel.Children.Clear();
+            _flyoutPanel.Children.Add(MakeHairline());
 
-            // Header bar
-            DockPanel header = new DockPanel { Margin = new Thickness(14, 12, 12, 10) };
-            StackPanel leftInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            leftInfo.Children.Add(new TextBlock
-            {
-                Text = "AgentDock",
-                FontSize = 13.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = new SolidColorBrush(Color.FromRgb(250, 250, 250)),
-                Margin = new Thickness(0, 0, 8, 0)
-            });
-
-            int activeCount = 0;
-            for (int i = 0; i < engines.Count; i++)
-            {
-                if (engines[i].isRunning) activeCount++;
-            }
-            leftInfo.Children.Add(new TextBlock
-            {
-                Text = string.Format("{0} 活跃", activeCount),
-                FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(161, 161, 170)),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            DockPanel.SetDock(leftInfo, Dock.Left);
-
-            StackPanel hdrBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(hdrBtns, Dock.Right);
-
-            StackPanel openInner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            openInner.Children.Add(new TextBlock
-            {
-                Text = "主界面",
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromRgb(244, 244, 245)),
-                Margin = new Thickness(0, 0, 4, 0)
-            });
-            openInner.Children.Add(MakeStrokeIcon("M4 11L11 4M11 4H5.5M11 4V9.5", 9.5, Color.FromRgb(212, 212, 216)));
-
-            Button studioBtn = MakeCleanActionPill(openInner, new Thickness(9, 4.5, 8, 4.5), false);
-            studioBtn.Margin = new Thickness(0, 0, 5, 0);
-            studioBtn.Click += delegate { if (OpenDashboardRequested != null) OpenDashboardRequested(); };
-            hdrBtns.Children.Add(studioBtn);
-
-            Button hideBtn = MakeCleanActionPill(
-                MakeStrokeIcon("M4 4L11 11M11 4L4 11", 9.5, Color.FromRgb(161, 161, 170)),
-                new Thickness(6.5, 5.5, 6.5, 5.5),
-                false
-            );
-            hideBtn.ToolTip = "收起至系统托盘";
-            hideBtn.Click += delegate { if (HideRequested != null) HideRequested(); };
-            hdrBtns.Children.Add(hideBtn);
-
-            header.Children.Add(hdrBtns);
-            header.Children.Add(leftInfo);
-            _flyoutContent.Children.Add(header);
-
-            _flyoutContent.Children.Add(MakeHairline());
-
-            // 4 Clean Engine Divider Rows
             for (int i = 0; i < engines.Count && i < 4; i++)
             {
-                _flyoutContent.Children.Add(BuildCleanEngineRow(engines[i]));
-                _flyoutContent.Children.Add(MakeHairline());
+                _flyoutPanel.Children.Add(BuildSheerEngineRow(engines[i]));
+                _flyoutPanel.Children.Add(MakeHairline());
             }
 
-            // Compact Bottom Handoff Footer
             List<SessionSummary> sessions = (_snapshot != null && _snapshot.sessions != null)
                 ? _snapshot.sessions
                 : new List<SessionSummary>();
@@ -752,15 +574,27 @@ namespace AgentDock
             SessionSummary activeSess = sessions.Count > 0 ? sessions[_selectedSessionIndex] : null;
             string activeSessId = activeSess != null ? activeSess.id : "";
 
-            StackPanel foot = new StackPanel { Margin = new Thickness(14, 10, 14, 12) };
-            DockPanel sRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            StackPanel foot = new StackPanel { Margin = new Thickness(14, 9, 14, 11) };
+            DockPanel sRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+
+            Button hideBtn = MakeSheerPillButton(
+                new TextBlock { Text = "隐藏状态条", FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromArgb(210, 228, 228, 231)) },
+                new Thickness(7, 3, 7, 3),
+                false
+            );
+            hideBtn.Click += delegate { if (HideRequested != null) HideRequested(); };
+            DockPanel.SetDock(hideBtn, Dock.Right);
+            sRow.Children.Add(hideBtn);
+
             if (sessions.Count > 1)
             {
                 TextBlock nextTb = new TextBlock
                 {
-                    Text = string.Format("切换会话 ({0}/{1})", _selectedSessionIndex + 1, sessions.Count),
+                    Text = string.Format("切换 ({0}/{1})", _selectedSessionIndex + 1, sessions.Count),
                     FontSize = 10.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(161, 161, 170)),
+                    Foreground = new SolidColorBrush(Color.FromArgb(200, 212, 212, 216)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0),
                     Cursor = Cursors.Hand
                 };
                 nextTb.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
@@ -772,6 +606,7 @@ namespace AgentDock
                 DockPanel.SetDock(nextTb, Dock.Right);
                 sRow.Children.Add(nextTb);
             }
+
             sRow.Children.Add(new TextBlock
             {
                 Text = activeSess != null
@@ -779,15 +614,19 @@ namespace AgentDock
                     : "暂无近期本地会话",
                 FontSize = 11.5,
                 FontWeight = FontWeights.Medium,
-                Foreground = new SolidColorBrush(Color.FromRgb(228, 228, 231)),
+                Foreground = Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 0, 8, 0)
             });
             foot.Children.Add(sRow);
 
             WrapPanel actions = new WrapPanel { Orientation = Orientation.Horizontal };
-            TextBlock copyTxt = new TextBlock { Text = "复制脱敏简报", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
-            Button copyPill = MakeCleanActionPill(copyTxt, new Thickness(10, 4.5, 10, 4.5), true);
+            Button copyPill = MakeSheerPillButton(
+                new TextBlock { Text = "复制脱敏简报", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White },
+                new Thickness(10, 4.5, 10, 4.5),
+                true
+            );
             copyPill.Margin = new Thickness(0, 0, 5, 0);
             copyPill.Click += delegate { if (QuickHandoffCopyRequested != null) QuickHandoffCopyRequested(); };
             actions.Children.Add(copyPill);
@@ -798,14 +637,11 @@ namespace AgentDock
                 if (!targetEng.available) continue;
                 string tid = targetEng.id;
 
-                TextBlock tb = new TextBlock
-                {
-                    Text = "→ " + targetEng.shortName,
-                    FontSize = 11,
-                    FontWeight = FontWeights.Medium,
-                    Foreground = new SolidColorBrush(Color.FromRgb(212, 212, 216))
-                };
-                Button tBtn = MakeCleanActionPill(tb, new Thickness(8.5, 4.5, 8.5, 4.5), false);
+                Button tBtn = MakeSheerPillButton(
+                    new TextBlock { Text = "→ " + targetEng.shortName, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = Brushes.White },
+                    new Thickness(8.5, 4.5, 8.5, 4.5),
+                    false
+                );
                 tBtn.Margin = new Thickness(0, 0, 4, 0);
                 tBtn.Click += delegate
                 {
@@ -813,9 +649,8 @@ namespace AgentDock
                 };
                 actions.Children.Add(tBtn);
             }
-
             foot.Children.Add(actions);
-            _flyoutContent.Children.Add(foot);
+            _flyoutPanel.Children.Add(foot);
         }
 
         private static Border MakeHairline()
@@ -823,18 +658,17 @@ namespace AgentDock
             return new Border
             {
                 Height = 1,
-                Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255))
+                Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255))
             };
         }
 
-        private UIElement BuildCleanEngineRow(EngineTelemetry eng)
+        private UIElement BuildSheerEngineRow(EngineTelemetry eng)
         {
-            Grid row = new Grid { Margin = new Thickness(14, 9, 14, 9) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
+            Grid row = new Grid { Margin = new Thickness(14, 8, 14, 8) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(136) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
 
-            // Col 0: Dot + Name + Model
             StackPanel c0 = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             StackPanel titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             titleLine.Children.Add(new Ellipse
@@ -843,15 +677,15 @@ namespace AgentDock
                 Height = 6,
                 Margin = new Thickness(0, 0, 6, 0),
                 Fill = new SolidColorBrush(!eng.available
-                    ? Color.FromRgb(82, 82, 91)
-                    : (eng.isRunning ? Color.FromRgb(16, 185, 129) : Color.FromRgb(113, 113, 122)))
+                    ? Color.FromArgb(110, 161, 161, 170)
+                    : (eng.isRunning ? Color.FromRgb(52, 211, 153) : Color.FromArgb(165, 212, 212, 216)))
             });
             titleLine.Children.Add(new TextBlock
             {
                 Text = eng.shortName ?? eng.name,
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromRgb(244, 244, 245))
+                Foreground = Brushes.White
             });
             c0.Children.Add(titleLine);
             c0.Children.Add(new TextBlock
@@ -859,20 +693,19 @@ namespace AgentDock
                 Text = !string.IsNullOrEmpty(eng.activeModel) ? eng.activeModel : (eng.version ?? "待命"),
                 FontFamily = MonoFont,
                 FontSize = 10,
-                Foreground = new SolidColorBrush(Color.FromRgb(130, 130, 140)),
+                Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(12, 1, 4, 0)
             });
             Grid.SetColumn(c0, 0);
             row.Children.Add(c0);
 
-            // Col 1: Clean 5px Bar + Token ratio
             StackPanel c1 = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 10, 0) };
             Grid trackWrap = new Grid { Height = 5 };
             trackWrap.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(2.5),
-                Background = new SolidColorBrush(Color.FromRgb(39, 39, 42))
+                Background = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255))
             });
             int pct = Math.Min(100, Math.Max(0, eng.quotaPercent));
             if (eng.available && (pct > 0 || eng.isRunning))
@@ -882,10 +715,10 @@ namespace AgentDock
                 {
                     CornerRadius = new CornerRadius(2.5),
                     HorizontalAlignment = HorizontalAlignment.Left,
-                    Width = 132.0 * frac,
+                    Width = 148.0 * frac,
                     Background = new SolidColorBrush(pct >= 85
-                        ? Color.FromRgb(245, 158, 11)
-                        : Color.FromRgb(59, 130, 246))
+                        ? Color.FromRgb(251, 191, 36)
+                        : Color.FromRgb(96, 165, 250))
                 });
             }
             c1.Children.Add(trackWrap);
@@ -893,13 +726,12 @@ namespace AgentDock
             {
                 Text = string.Format("{0} / {1}", FormatTokensShort(eng.tokens5h), FormatTokensShort(eng.windowBudget5h)),
                 FontSize = 10,
-                Foreground = new SolidColorBrush(Color.FromRgb(140, 140, 150)),
+                Foreground = new SolidColorBrush(Color.FromArgb(195, 228, 228, 231)),
                 Margin = new Thickness(0, 3, 0, 0)
             });
             Grid.SetColumn(c1, 1);
             row.Children.Add(c1);
 
-            // Col 2: Right-aligned % + Reset
             StackPanel c2 = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             c2.Children.Add(new TextBlock
             {
@@ -908,15 +740,15 @@ namespace AgentDock
                 FontWeight = FontWeights.Bold,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Foreground = new SolidColorBrush(pct >= 85
-                    ? Color.FromRgb(251, 191, 36)
-                    : Color.FromRgb(244, 244, 245))
+                    ? Color.FromRgb(253, 224, 71)
+                    : Colors.White)
             });
             c2.Children.Add(new TextBlock
             {
                 Text = (eng.resetText ?? "").Replace("5h 窗口满血空闲", "满血").Replace(" 后重置", ""),
                 FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Foreground = new SolidColorBrush(Color.FromRgb(130, 130, 140)),
+                Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
                 Margin = new Thickness(0, 1, 0, 0)
             });
             Grid.SetColumn(c2, 2);
@@ -938,6 +770,11 @@ namespace AgentDock
             }
         }
 
+        public Border ShellVisualElement
+        {
+            get { return _shellRoot; }
+        }
+
         public static void RenderPreviewPngs(DesktopSnapshot snap, string collapsedPngPath, string expandedPngPath)
         {
             AppSettings s = snap != null && snap.settings != null ? snap.settings : new AppSettings();
@@ -945,21 +782,24 @@ namespace AgentDock
             {
                 WpfDockWindow w1 = new WpfDockWindow(s, false);
                 w1.UpdateSnapshot(snap);
+                w1.StepPhysics(new Point(180, 18));
                 w1.Content = null;
-                SaveElementPng(w1._outerRoot, collapsedPngPath);
+                SaveElementOverWallpaperPng(w1._shellRoot, collapsedPngPath, 24);
                 w1.Close();
             }
             if (!string.IsNullOrEmpty(expandedPngPath))
             {
                 WpfDockWindow w2 = new WpfDockWindow(s, true);
                 w2.UpdateSnapshot(snap);
+                w2.StepPhysics(new Point(195, 110));
                 w2.Content = null;
-                SaveElementPng(w2._outerRoot, expandedPngPath);
+                SaveElementOverWallpaperPng(w2._shellRoot, expandedPngPath, 28);
                 w2.Close();
             }
         }
 
-        private static void SaveElementPng(FrameworkElement el, string path)
+        // Composites the sheer transparent glass element over a realistic blurred sky-blue desktop backdrop!
+        public static void SaveElementOverWallpaperPng(FrameworkElement el, string path, double pad)
         {
             if (string.IsNullOrEmpty(path)) return;
             el.InvalidateMeasure();
@@ -968,14 +808,33 @@ namespace AgentDock
             el.Arrange(new Rect(0, 0, sz.Width, sz.Height));
             el.UpdateLayout();
 
-            double scale = 1.8;
-            int pw = Math.Max(1, (int)Math.Ceiling(sz.Width * scale));
-            int ph = Math.Max(1, (int)Math.Ceiling(sz.Height * scale));
+            double scale = 1.6;
+            double totalW = sz.Width + pad * 2;
+            double totalH = sz.Height + pad * 2;
+            int pw = Math.Max(1, (int)Math.Ceiling(totalW * scale));
+            int ph = Math.Max(1, (int)Math.Ceiling(totalH * scale));
+
+            LinearGradientBrush skyBg = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 1)
+            };
+            skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(56, 138, 212), 0.0));
+            skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(98, 178, 238), 0.48));
+            skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(165, 214, 248), 1.0));
+
             DrawingVisual dv = new DrawingVisual();
             using (DrawingContext dc = dv.RenderOpen())
             {
+                dc.DrawRectangle(skyBg, null, new Rect(0, 0, totalW * scale, totalH * scale));
+                // Simulated soft clouds behind the glass so real transparency is unmistakably visible!
+                RadialGradientBrush cloud1 = new RadialGradientBrush(Color.FromArgb(145, 255, 255, 255), Color.FromArgb(0, 255, 255, 255));
+                dc.DrawEllipse(cloud1, null, new Point(totalW * 0.28 * scale, totalH * 0.62 * scale), 150 * scale, 75 * scale);
+                RadialGradientBrush cloud2 = new RadialGradientBrush(Color.FromArgb(125, 255, 255, 255), Color.FromArgb(0, 255, 255, 255));
+                dc.DrawEllipse(cloud2, null, new Point(totalW * 0.76 * scale, totalH * 0.36 * scale), 170 * scale, 85 * scale);
+
                 VisualBrush vb = new VisualBrush(el);
-                dc.DrawRectangle(vb, null, new Rect(0, 0, sz.Width * scale, sz.Height * scale));
+                dc.DrawRectangle(vb, null, new Rect(pad * scale, pad * scale, sz.Width * scale, sz.Height * scale));
             }
             RenderTargetBitmap rtb = new RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
             rtb.Render(dv);

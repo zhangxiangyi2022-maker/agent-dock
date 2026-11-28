@@ -31,6 +31,14 @@ namespace AgentDock
                 {
                     loaded.workspaceDir = defaults.workspaceDir;
                 }
+                if (string.IsNullOrEmpty(loaded.uiSkin))
+                {
+                    loaded.uiSkin = defaults.uiSkin;
+                }
+                if (loaded.glassOpacity < 8 || loaded.glassOpacity > 98)
+                {
+                    loaded.glassOpacity = defaults.glassOpacity;
+                }
                 if (loaded.budgets5h == null)
                 {
                     loaded.budgets5h = defaults.budgets5h;

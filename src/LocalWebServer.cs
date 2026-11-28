@@ -404,11 +404,20 @@ namespace AgentDock
                         }
                         if (body.ContainsKey("uiSkin"))
                         {
-                            string sk = DictStr(body, "uiSkin", "minimal");
+                            string sk = DictStr(body, "uiSkin", "liquid");
                             if (sk == "minimal" || sk == "liquid")
                             {
                                 _settings.uiSkin = sk;
                             }
+                        }
+                        if (body.ContainsKey("glassOpacity"))
+                        {
+                            try
+                            {
+                                int op = Convert.ToInt32(body["glassOpacity"]);
+                                if (op >= 8 && op <= 98) _settings.glassOpacity = op;
+                            }
+                            catch { }
                         }
                         if (body.ContainsKey("budgets5h") && body["budgets5h"] is Dictionary<string, object>)
                         {

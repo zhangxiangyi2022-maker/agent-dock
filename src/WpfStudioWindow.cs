@@ -1,0 +1,1405 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+
+namespace AgentDock
+{
+    public class WpfStudioWindow : Window
+    {
+        private class TrackedControl
+        {
+            public Border Box;
+            public RadialGradientBrush RimBrush;
+            public ScaleTransform ScaleTf;
+            public bool IsPressed;
+            public double CurScale = 1.0;
+            public double VelScale;
+        }
+
+        private static readonly FontFamily SansFont = new FontFamily("Segoe UI Variable Display, SF Pro Display, Segoe UI, PingFang SC, Microsoft YaHei UI");
+        private static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, SF Mono, Consolas");
+        private static readonly long[] BudgetTiers = new long[] { 300000L, 800000L, 1500000L, 3000000L };
+        private static readonly string[] BudgetLabels = new string[] { "300K", "800K", "1.5M", "3.0M" };
+
+        private readonly AppSettings _settings;
+        private DesktopSnapshot _snapshot;
+        private string _view = "handoff"; // handoff | engines | settings
+        private string _engineFilter = "";
+        private string _selectedSessionId = "";
+        private string _targetEngine = "claude";
+        private bool _includeGit = true;
+        private string _userGoal = "";
+
+        private readonly Border _shellRoot;
+        private readonly RadialGradientBrush _shellRimBrush;
+        private readonly RadialGradientBrush _shellGlareBrush;
+        private readonly StackPanel _sidebarNavHost;
+        private readonly StackPanel _sidebarEnginesHost;
+        private readonly TextBlock _sidebarFootBranch;
+        private readonly TextBlock _topTitleTb;
+        private readonly TextBlock _topHintTb;
+        private readonly StackPanel _claritySegHost;
+        private readonly Border _bodyHost;
+        private readonly TextBlock _toastBanner;
+        private readonly List<TrackedControl> _trackedControls = new List<TrackedControl>();
+        private ImageSource _iconSource;
+
+        private Point _smoothCursor = new Point(420, 180);
+        private double _cursorVx;
+        private double _cursorVy;
+        private bool _renderingHooked;
+
+        public event Action RefreshRequested;
+        public event Action SettingsChanged;
+        public event Action OpenWebRequested;
+
+        public WpfStudioWindow(AppSettings settings)
+        {
+            _settings = settings ?? new AppSettings();
+            Title = "AgentDock — Native Crystal Hub";
+            DwmGlassHelper.ConfigureCrystalWindow(this, true);
+            Width = 1020;
+            Height = 660;
+            MinWidth = 820;
+            MinHeight = 520;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
+            FontFamily = SansFont;
+            _iconSource = LoadAppIconSource();
+            if (_iconSource != null) Icon = _iconSource;
+
+            _shellRimBrush = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(360, 20),
+                GradientOrigin = new Point(360, 20),
+                RadiusX = 320,
+                RadiusY = 320
+            };
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(235, 255, 255, 255), 0.0));
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(115, 186, 230, 253), 0.28));
+            _shellRimBrush.GradientStops.Add(new GradientStop(Color.FromArgb(38, 255, 255, 255), 1.0));
+
+            _shellGlareBrush = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(360, 120),
+                GradientOrigin = new Point(360, 120),
+                RadiusX = 280,
+                RadiusY = 220
+            };
+            _shellGlareBrush.GradientStops.Add(new GradientStop(Color.FromArgb(26, 255, 255, 255), 0.0));
+            _shellGlareBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+
+            Grid rootLayers = new Grid();
+            rootLayers.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Background = _shellGlareBrush,
+                IsHitTestVisible = false
+            });
+
+            // cc-switch 2-Column Layout floating directly over DWM Blurred Desktop!
+            Grid twoCol = new Grid();
+            twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
+            twoCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // 1. Left Sidebar (only +10% optical tint density + 1px hairline)
+            Border sidebar = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(28, 0, 0, 0)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 1, 0),
+                Padding = new Thickness(12, 14, 12, 12)
+            };
+
+            DockPanel sbDock = new DockPanel { LastChildFill = false };
+
+            // Brand Row (Draggable)
+            DockPanel brandRow = new DockPanel { Margin = new Thickness(6, 2, 4, 16), Background = Brushes.Transparent };
+            brandRow.MouseLeftButtonDown += OnDragRegionMouseDown;
+            StackPanel brandLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (_iconSource != null)
+            {
+                Image logo = new Image { Source = _iconSource, Width = 24, Height = 22, Margin = new Thickness(0, 0, 8, 0), Stretch = Stretch.Uniform };
+                RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
+                brandLeft.Children.Add(logo);
+            }
+            brandLeft.Children.Add(new TextBlock
+            {
+                Text = "AgentDock",
+                FontSize = 15,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            DockPanel.SetDock(brandLeft, Dock.Left);
+
+            Border verTag = new Border
+            {
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(0.8),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "v1.1", FontFamily = MonoFont, FontSize = 10, Foreground = new SolidColorBrush(Color.FromArgb(210, 228, 228, 231)) }
+            };
+            DockPanel.SetDock(verTag, Dock.Right);
+            brandRow.Children.Add(verTag);
+            brandRow.Children.Add(brandLeft);
+            DockPanel.SetDock(brandRow, Dock.Top);
+            sbDock.Children.Add(brandRow);
+
+            _sidebarNavHost = new StackPanel { Orientation = Orientation.Vertical };
+            DockPanel.SetDock(_sidebarNavHost, Dock.Top);
+            sbDock.Children.Add(_sidebarNavHost);
+
+            TextBlock engSecTitle = new TextBlock
+            {
+                Text = "本地引擎 (点击筛选)",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(165, 212, 212, 216)),
+                Margin = new Thickness(8, 16, 4, 6)
+            };
+            DockPanel.SetDock(engSecTitle, Dock.Top);
+            sbDock.Children.Add(engSecTitle);
+
+            _sidebarEnginesHost = new StackPanel { Orientation = Orientation.Vertical };
+            DockPanel.SetDock(_sidebarEnginesHost, Dock.Top);
+            sbDock.Children.Add(_sidebarEnginesHost);
+
+            // Sidebar Footer
+            Border sbFoot = new Border
+            {
+                BorderBrush = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(8, 10, 4, 2)
+            };
+            StackPanel sbFootStack = new StackPanel();
+            _sidebarFootBranch = new TextBlock
+            {
+                Text = "本地工作区就绪",
+                FontFamily = MonoFont,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(210, 228, 228, 231)),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            sbFootStack.Children.Add(_sidebarFootBranch);
+            sbFootStack.Children.Add(new TextBlock
+            {
+                Text = "DWM 真透明模糊 · 自动脱敏",
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(155, 212, 212, 216)),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            sbFoot.Child = sbFootStack;
+            DockPanel.SetDock(sbFoot, Dock.Bottom);
+            sbDock.Children.Add(sbFoot);
+
+            sidebar.Child = sbDock;
+            Grid.SetColumn(sidebar, 0);
+            twoCol.Children.Add(sidebar);
+
+            // 2. Right Main Area (0% extra background fill — pure direct blurred desktop!)
+            DockPanel rightArea = new DockPanel { LastChildFill = true };
+
+            Border topBar = new Border
+            {
+                Height = 52,
+                Padding = new Thickness(20, 0, 14, 0),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Background = Brushes.Transparent
+            };
+            topBar.MouseLeftButtonDown += OnDragRegionMouseDown;
+
+            DockPanel topRow = new DockPanel();
+            StackPanel topLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _topTitleTb = new TextBlock
+            {
+                Text = "跨端无损接力",
+                FontSize = 15,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            _topHintTb = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(190, 228, 228, 231)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            topLeft.Children.Add(_topTitleTb);
+            topLeft.Children.Add(_topHintTb);
+            DockPanel.SetDock(topLeft, Dock.Left);
+
+            StackPanel topRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            topRight.Children.Add(new TextBlock
+            {
+                Text = "通透:",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(180, 212, 212, 216)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+
+            _claritySegHost = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
+            topRight.Children.Add(_claritySegHost);
+
+            Button syncBtn = MakePillButton("同步", new Thickness(10, 5, 10, 5), true);
+            syncBtn.Margin = new Thickness(0, 0, 8, 0);
+            syncBtn.Click += delegate
+            {
+                if (RefreshRequested != null) RefreshRequested();
+                ShowToast("已同步最新状态");
+            };
+            topRight.Children.Add(syncBtn);
+
+            Button minBtn = MakePillButton("—", new Thickness(9, 4, 9, 4), false);
+            minBtn.Margin = new Thickness(0, 0, 4, 0);
+            minBtn.Click += delegate { WindowState = WindowState.Minimized; };
+            topRight.Children.Add(minBtn);
+
+            Button closeBtn = MakePillButton("✕", new Thickness(9, 4, 9, 4), false);
+            closeBtn.Click += delegate { Hide(); };
+            topRight.Children.Add(closeBtn);
+
+            DockPanel.SetDock(topRight, Dock.Right);
+            topRow.Children.Add(topRight);
+            topRow.Children.Add(topLeft);
+            topBar.Child = topRow;
+            DockPanel.SetDock(topBar, Dock.Top);
+            rightArea.Children.Add(topBar);
+
+            _bodyHost = new Border { Background = Brushes.Transparent };
+            rightArea.Children.Add(_bodyHost);
+
+            Grid.SetColumn(rightArea, 1);
+            twoCol.Children.Add(rightArea);
+            rootLayers.Children.Add(twoCol);
+
+            // Toast notification pill
+            _toastBanner = new TextBlock
+            {
+                Foreground = Brushes.White,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold
+            };
+            Border toastWrap = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 8, 14, 8),
+                Margin = new Thickness(0, 0, 20, 18),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Background = new SolidColorBrush(Color.FromArgb(225, 24, 24, 28)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(65, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                Child = _toastBanner
+            };
+            rootLayers.Children.Add(toastWrap);
+
+            _shellRoot = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Child = rootLayers
+            };
+            Content = _shellRoot;
+
+            Closing += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                // Hide instead of destroying so reopening is <1ms instant
+                e.Cancel = true;
+                Hide();
+            };
+
+            Loaded += delegate { SyncRenderLoop(); };
+            Unloaded += delegate { HookRenderLoop(false); };
+            IsVisibleChanged += delegate { SyncRenderLoop(); };
+
+            ApplyShellMaterial();
+        }
+
+        private bool IsLiquidMode
+        {
+            get { return _settings.uiSkin != "minimal"; }
+        }
+
+        private void ApplyShellMaterial()
+        {
+            int pct = Math.Max(8, Math.Min(98, _settings.glassOpacity > 0 ? _settings.glassOpacity : 26));
+            byte alpha = (byte)Math.Max(18, Math.Min(248, (int)Math.Round(pct * 2.55)));
+            _shellRoot.Background = new SolidColorBrush(Color.FromArgb(alpha, 12, 16, 24));
+            _shellRoot.BorderBrush = IsLiquidMode
+                ? (Brush)_shellRimBrush
+                : (Brush)new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
+            _shellGlareBrush.Opacity = IsLiquidMode ? 0.85 : 0.0;
+        }
+
+        private void SyncRenderLoop()
+        {
+            HookRenderLoop(IsVisible && IsLiquidMode);
+        }
+
+        private void HookRenderLoop(bool attach)
+        {
+            if (attach && !_renderingHooked)
+            {
+                CompositionTarget.Rendering += OnFrameRender;
+                _renderingHooked = true;
+            }
+            else if (!attach && _renderingHooked)
+            {
+                CompositionTarget.Rendering -= OnFrameRender;
+                _renderingHooked = false;
+            }
+        }
+
+        private void OnFrameRender(object sender, EventArgs e)
+        {
+            if (!IsVisible || !IsLiquidMode) return;
+            try
+            {
+                System.Drawing.Point sp = System.Windows.Forms.Control.MousePosition;
+                Point winPt = PointFromScreen(new Point(sp.X, sp.Y));
+                StepPhysics(winPt);
+            }
+            catch { }
+        }
+
+        public void StepPhysics(Point winPt)
+        {
+            _cursorVx = (_cursorVx + (winPt.X - _smoothCursor.X) * 0.25) * 0.70;
+            _cursorVy = (_cursorVy + (winPt.Y - _smoothCursor.Y) * 0.25) * 0.70;
+            _smoothCursor.X += _cursorVx;
+            _smoothCursor.Y += _cursorVy;
+
+            _shellRimBrush.Center = _smoothCursor;
+            _shellRimBrush.GradientOrigin = _smoothCursor;
+            _shellGlareBrush.Center = _smoothCursor;
+            _shellGlareBrush.GradientOrigin = _smoothCursor;
+
+            for (int i = 0; i < _trackedControls.Count; i++)
+            {
+                TrackedControl tc = _trackedControls[i];
+                if (tc.Box == null || !tc.Box.IsVisible) continue;
+                try
+                {
+                    Point lp = TranslatePoint(_smoothCursor, tc.Box);
+                    tc.RimBrush.Center = lp;
+                    tc.RimBrush.GradientOrigin = lp;
+                }
+                catch { }
+
+                double targetS = tc.IsPressed ? 0.935 : 1.0;
+                tc.VelScale = (tc.VelScale + (targetS - tc.CurScale) * 0.32) * 0.62;
+                tc.CurScale += tc.VelScale;
+                tc.ScaleTf.ScaleX = tc.CurScale;
+                tc.ScaleTf.ScaleY = tc.CurScale;
+            }
+        }
+
+        private void OnDragRegionMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount == 2)
+            {
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                e.Handled = true;
+                return;
+            }
+            try { DragMove(); }
+            catch { }
+        }
+
+        private void ShowToast(string msg)
+        {
+            Border wrap = _toastBanner.Parent as Border;
+            if (wrap == null) return;
+            _toastBanner.Text = msg;
+            wrap.Visibility = Visibility.Visible;
+            System.Windows.Threading.DispatcherTimer dt = new System.Windows.Threading.DispatcherTimer();
+            dt.Interval = TimeSpan.FromMilliseconds(2200);
+            dt.Tick += delegate
+            {
+                dt.Stop();
+                wrap.Visibility = Visibility.Collapsed;
+            };
+            dt.Start();
+        }
+
+        private Button MakePillButton(string text, Thickness pad, bool primary)
+        {
+            return MakePillElementButton(
+                new TextBlock
+                {
+                    Text = text,
+                    FontSize = 11.5,
+                    FontWeight = primary ? FontWeights.SemiBold : FontWeights.Medium,
+                    Foreground = Brushes.White
+                },
+                pad,
+                primary,
+                false
+            );
+        }
+
+        private Button MakePillElementButton(UIElement content, Thickness pad, bool primary, bool subtleActive)
+        {
+            RadialGradientBrush rim = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                Center = new Point(30, 10),
+                GradientOrigin = new Point(30, 10),
+                RadiusX = 90,
+                RadiusY = 90
+            };
+            rim.GradientStops.Add(new GradientStop(Color.FromArgb(230, 255, 255, 255), 0.0));
+            rim.GradientStops.Add(new GradientStop(Color.FromArgb(46, 255, 255, 255), 1.0));
+
+            ScaleTransform st = new ScaleTransform(1.0, 1.0);
+            Color bg = primary
+                ? Color.FromArgb(215, 37, 99, 235)
+                : (subtleActive ? Color.FromArgb(58, 255, 255, 255) : Color.FromArgb(24, 255, 255, 255));
+
+            Border box = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Padding = pad,
+                Background = new SolidColorBrush(bg),
+                BorderBrush = IsLiquidMode ? (Brush)rim : (Brush)new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+                BorderThickness = new Thickness(0.9),
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = st,
+                Child = content
+            };
+
+            TrackedControl tc = new TrackedControl { Box = box, RimBrush = rim, ScaleTf = st };
+            _trackedControls.Add(tc);
+
+            Button btn = new Button
+            {
+                Cursor = Cursors.Hand,
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                Padding = new Thickness(0)
+            };
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            tpl.VisualTree = cp;
+            btn.Template = tpl;
+            btn.Content = box;
+
+            btn.PreviewMouseLeftButtonDown += delegate
+            {
+                tc.IsPressed = true;
+                if (!IsLiquidMode) { st.ScaleX = 0.96; st.ScaleY = 0.96; }
+            };
+            btn.PreviewMouseLeftButtonUp += delegate
+            {
+                tc.IsPressed = false;
+                tc.VelScale += 0.065;
+                if (!IsLiquidMode) { st.ScaleX = 1.0; st.ScaleY = 1.0; }
+            };
+            btn.MouseLeave += delegate
+            {
+                tc.IsPressed = false;
+                if (!IsLiquidMode) { st.ScaleX = 1.0; st.ScaleY = 1.0; }
+            };
+
+            return btn;
+        }
+
+        private static string FormatTokens(long n)
+        {
+            if (n <= 0) return "0";
+            if (n >= 1000000L) return string.Format("{0:0.00}M", n / 1000000.0);
+            if (n >= 1000L) return string.Format("{0:0.0}K", n / 1000.0);
+            return n.ToString();
+        }
+
+        private static string FormatRelTime(long unixMs)
+        {
+            if (unixMs <= 0) return "";
+            long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            long sec = Math.Max(0L, (nowMs - unixMs) / 1000L);
+            if (sec < 60) return "刚刚";
+            if (sec < 3600) return string.Format("{0} 分钟前", sec / 60);
+            if (sec < 86400) return string.Format("{0} 小时前", sec / 3600);
+            return string.Format("{0} 天前", sec / 86400);
+        }
+
+        private static ImageSource LoadAppIconSource()
+        {
+            try
+            {
+                string pubDir = Environment.GetEnvironmentVariable("AGENTDOCK_PUBLIC_DIR");
+                if (string.IsNullOrEmpty(pubDir))
+                {
+                    string root = Environment.GetEnvironmentVariable("AGENTDOCK_ROOT");
+                    if (!string.IsNullOrEmpty(root)) pubDir = System.IO.Path.Combine(root, "public");
+                }
+                if (!string.IsNullOrEmpty(pubDir))
+                {
+                    string p = System.IO.Path.Combine(pubDir, "icon.png");
+                    if (System.IO.File.Exists(p))
+                    {
+                        byte[] bytes = System.IO.File.ReadAllBytes(p);
+                        BitmapImage bi = new BitmapImage();
+                        using (System.IO.MemoryStream ms = new System.IO.MemoryStream(bytes))
+                        {
+                            bi.BeginInit();
+                            bi.CacheOption = BitmapCacheOption.OnLoad;
+                            bi.StreamSource = ms;
+                            bi.EndInit();
+                            bi.Freeze();
+                        }
+                        return bi;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public void UpdateSnapshot(DesktopSnapshot snap)
+        {
+            _snapshot = snap;
+            if (snap != null && snap.sessions != null && snap.sessions.Count > 0 && string.IsNullOrEmpty(_selectedSessionId))
+            {
+                _selectedSessionId = snap.sessions[0].id;
+                string srcEng = snap.sessions[0].engine;
+                for (int i = 0; i < snap.engines.Count; i++)
+                {
+                    if (snap.engines[i].available && snap.engines[i].id != srcEng)
+                    {
+                        _targetEngine = snap.engines[i].id;
+                        break;
+                    }
+                }
+            }
+            ApplyShellMaterial();
+            SyncRenderLoop();
+            RebuildAll();
+        }
+
+        private void SetClarity(int pct)
+        {
+            _settings.glassOpacity = pct;
+            SettingsStore.Save(_settings);
+            ApplyShellMaterial();
+            RebuildAll();
+            if (SettingsChanged != null) SettingsChanged();
+        }
+
+        private void RebuildAll()
+        {
+            // Keep first 3 permanent header buttons in _trackedControls
+            if (_trackedControls.Count > 3)
+            {
+                _trackedControls.RemoveRange(3, _trackedControls.Count - 3);
+            }
+
+            DesktopSnapshot snap = _snapshot ?? new DesktopSnapshot();
+            List<EngineTelemetry> engines = snap.engines ?? new List<EngineTelemetry>();
+            List<SessionSummary> sessions = snap.sessions ?? new List<SessionSummary>();
+
+            // 1. Clarity Switcher in Top Bar (12% 极透 | 26% 冰晶 | 52% 柔雾 | 92% 实底)
+            _claritySegHost.Children.Clear();
+            int[] presets = new int[] { 12, 26, 52, 92 };
+            string[] presetNames = new string[] { "极透", "冰晶", "柔雾", "实底" };
+            int curOp = _settings.glassOpacity > 0 ? _settings.glassOpacity : 26;
+            for (int i = 0; i < presets.Length; i++)
+            {
+                int val = presets[i];
+                bool active = Math.Abs(curOp - val) <= 8;
+                Button b = MakePillElementButton(
+                    new TextBlock
+                    {
+                        Text = presetNames[i],
+                        FontSize = 11,
+                        FontWeight = active ? FontWeights.Bold : FontWeights.Medium,
+                        Foreground = Brushes.White
+                    },
+                    new Thickness(8, 4, 8, 4),
+                    false,
+                    active
+                );
+                b.Margin = new Thickness(0, 0, 3, 0);
+                b.Click += delegate { SetClarity(val); };
+                _claritySegHost.Children.Add(b);
+            }
+
+            // 2. Sidebar Navigation
+            _sidebarNavHost.Children.Clear();
+            AddSidebarNavItem("跨端接力", "handoff", sessions.Count.ToString());
+            int runCnt = 0;
+            int warnCnt = 0;
+            EngineTelemetry idleBest = null;
+            for (int i = 0; i < engines.Count; i++)
+            {
+                if (engines[i].isRunning) runCnt++;
+                if (engines[i].quotaPercent >= 85) warnCnt++;
+                if (engines[i].available && (idleBest == null || engines[i].quotaPercent < idleBest.quotaPercent))
+                {
+                    idleBest = engines[i];
+                }
+            }
+            AddSidebarNavItem("引擎与容量", "engines", string.Format("{0}/{1}", runCnt, engines.Count));
+            AddSidebarNavItem("偏好设置", "settings", "");
+
+            // 3. Sidebar Compact Engine Filter Rows
+            _sidebarEnginesHost.Children.Clear();
+            for (int i = 0; i < engines.Count; i++)
+            {
+                EngineTelemetry eng = engines[i];
+                string eid = eng.id;
+                bool isFiltered = _view == "handoff" && _engineFilter == eid;
+
+                Border rowBox = new Border
+                {
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Margin = new Thickness(0, 0, 0, 2),
+                    Background = new SolidColorBrush(isFiltered ? Color.FromArgb(48, 59, 130, 246) : Colors.Transparent),
+                    Cursor = Cursors.Hand
+                };
+                rowBox.MouseLeftButtonUp += delegate
+                {
+                    _view = "handoff";
+                    _engineFilter = (_engineFilter == eid) ? "" : eid;
+                    RebuildAll();
+                };
+
+                StackPanel sp = new StackPanel();
+                DockPanel top = new DockPanel();
+                StackPanel nl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                nl.Children.Add(new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Fill = new SolidColorBrush(!eng.available
+                        ? Color.FromArgb(100, 161, 161, 170)
+                        : (eng.quotaPercent >= 85 ? Color.FromRgb(251, 191, 36)
+                            : (eng.isRunning ? Color.FromRgb(52, 211, 153) : Color.FromArgb(150, 212, 212, 216))))
+                });
+                nl.Children.Add(new TextBlock
+                {
+                    Text = eng.shortName ?? eng.name,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Brushes.White
+                });
+                DockPanel.SetDock(nl, Dock.Left);
+
+                TextBlock pctTb = new TextBlock
+                {
+                    Text = !eng.available ? "--" : string.Format("{0}%", eng.quotaPercent),
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromArgb(200, 228, 228, 231)),
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                DockPanel.SetDock(pctTb, Dock.Right);
+                top.Children.Add(pctTb);
+                top.Children.Add(nl);
+                sp.Children.Add(top);
+
+                Grid bar = new Grid { Height = 3, Margin = new Thickness(0, 5, 0, 0) };
+                bar.Children.Add(new Border { CornerRadius = new CornerRadius(1.5), Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)) });
+                int pct = Math.Min(100, Math.Max(0, eng.quotaPercent));
+                if (eng.available && pct > 0)
+                {
+                    bar.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(1.5),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Width = 172.0 * (pct / 100.0),
+                        Background = new SolidColorBrush(pct >= 85 ? Color.FromRgb(251, 191, 36) : Color.FromRgb(96, 165, 250))
+                    });
+                }
+                sp.Children.Add(bar);
+                rowBox.Child = sp;
+                _sidebarEnginesHost.Children.Add(rowBox);
+            }
+
+            _sidebarFootBranch.Text = !string.IsNullOrEmpty(snap.gitBranch)
+                ? "⎇ " + snap.gitBranch
+                : (snap.workspaceDir ?? "本地工作区");
+
+            // 4. Header Title & Hint
+            _topTitleTb.Text = _view == "engines" ? "引擎与 5h 容量监控" : (_view == "settings" ? "偏好设置" : "跨端无损接力");
+            _topHintTb.Text = (warnCnt > 0 && idleBest != null)
+                ? string.Format("{0} 个引擎接近上限 · 推荐切流至 {1} ({2}%)", warnCnt, idleBest.shortName, idleBest.quotaPercent)
+                : string.Format("{0} 个本地引擎活跃", runCnt);
+
+            // 5. Render Active View Body
+            if (_view == "engines") _bodyHost.Child = BuildEnginesView(snap);
+            else if (_view == "settings") _bodyHost.Child = BuildSettingsView(snap);
+            else _bodyHost.Child = BuildHandoffView(snap);
+        }
+
+        private void AddSidebarNavItem(string label, string viewKey, string badge)
+        {
+            bool active = _view == viewKey;
+            DockPanel row = new DockPanel();
+            if (!string.IsNullOrEmpty(badge))
+            {
+                TextBlock bTb = new TextBlock
+                {
+                    Text = badge,
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromArgb(185, 212, 212, 216)),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                DockPanel.SetDock(bTb, Dock.Right);
+                row.Children.Add(bTb);
+            }
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 13,
+                FontWeight = active ? FontWeights.Bold : FontWeights.Medium,
+                Foreground = Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            Button btn = MakePillElementButton(row, new Thickness(10, 7, 10, 7), false, active);
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btn.Margin = new Thickness(0, 0, 0, 3);
+            btn.Click += delegate
+            {
+                _view = viewKey;
+                RebuildAll();
+            };
+            _sidebarNavHost.Children.Add(btn);
+        }
+
+        private UIElement BuildHandoffView(DesktopSnapshot snap)
+        {
+            List<SessionSummary> all = snap.sessions ?? new List<SessionSummary>();
+            List<SessionSummary> filtered = new List<SessionSummary>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (string.IsNullOrEmpty(_engineFilter) || all[i].engine == _engineFilter)
+                {
+                    filtered.Add(all[i]);
+                }
+            }
+
+            Grid split = new Grid();
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(296) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // Left Session List Column (sheer hairline rows, zero opaque card clutter!)
+            Border leftCol = new Border
+            {
+                BorderBrush = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 1, 0)
+            };
+            DockPanel leftDock = new DockPanel();
+
+            Border subHead = new Border
+            {
+                Height = 36,
+                Padding = new Thickness(14, 0, 12, 0),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+            DockPanel shRow = new DockPanel();
+            if (!string.IsNullOrEmpty(_engineFilter))
+            {
+                TextBlock clr = new TextBlock
+                {
+                    Text = "显示全部",
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromRgb(147, 197, 253)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Cursor = Cursors.Hand
+                };
+                clr.MouseLeftButtonUp += delegate { _engineFilter = ""; RebuildAll(); };
+                DockPanel.SetDock(clr, Dock.Right);
+                shRow.Children.Add(clr);
+            }
+            shRow.Children.Add(new TextBlock
+            {
+                Text = !string.IsNullOrEmpty(_engineFilter)
+                    ? string.Format("筛选: {0} ({1})", _engineFilter.ToUpperInvariant(), filtered.Count)
+                    : string.Format("近期对话 ({0})", all.Count),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(190, 228, 228, 231)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            subHead.Child = shRow;
+            DockPanel.SetDock(subHead, Dock.Top);
+            leftDock.Children.Add(subHead);
+
+            ScrollViewer sessScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            StackPanel sessList = new StackPanel();
+            for (int i = 0; i < filtered.Count; i++)
+            {
+                SessionSummary s = filtered[i];
+                string sid = s.id;
+                bool sel = sid == _selectedSessionId;
+
+                Border item = new Border
+                {
+                    Padding = new Thickness(14, 10, 14, 10),
+                    Background = new SolidColorBrush(sel ? Color.FromArgb(46, 59, 130, 246) : Colors.Transparent),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
+                    BorderThickness = new Thickness(sel ? 2 : 0, 0, 0, 1),
+                    Cursor = Cursors.Hand
+                };
+                item.MouseLeftButtonUp += delegate
+                {
+                    _selectedSessionId = sid;
+                    RebuildAll();
+                };
+
+                StackPanel sp = new StackPanel();
+                DockPanel r1 = new DockPanel();
+                TextBlock timeTb = new TextBlock
+                {
+                    Text = FormatRelTime(s.updatedUnixMs),
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(175, 212, 212, 216))
+                };
+                DockPanel.SetDock(timeTb, Dock.Right);
+                r1.Children.Add(timeTb);
+                r1.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0} · {1}", (s.engine ?? "").ToUpperInvariant(), s.model ?? "cli"),
+                    FontFamily = MonoFont,
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(205, 186, 230, 253)),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                sp.Children.Add(r1);
+
+                sp.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(s.title) ? "未命名会话" : s.title,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Brushes.White,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 3, 0, 3)
+                });
+                sp.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0} 轮 · {1}", s.messageCount, !string.IsNullOrEmpty(s.cwd) ? s.cwd : FormatTokens(s.totalTokens)),
+                    FontFamily = MonoFont,
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(165, 212, 212, 216)),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                item.Child = sp;
+                sessList.Children.Add(item);
+            }
+            if (filtered.Count == 0)
+            {
+                sessList.Children.Add(new TextBlock
+                {
+                    Text = "暂无匹配的本地会话。",
+                    FontSize = 12,
+                    Foreground = new SolidColorBrush(Color.FromArgb(170, 212, 212, 216)),
+                    Margin = new Thickness(16, 20, 16, 0)
+                });
+            }
+            sessScroll.Content = sessList;
+            leftDock.Children.Add(sessScroll);
+            leftCol.Child = leftDock;
+            Grid.SetColumn(leftCol, 0);
+            split.Children.Add(leftCol);
+
+            // Right Conversation & Handoff Dock
+            SessionSummary current = null;
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].id == _selectedSessionId) { current = all[i]; break; }
+            }
+            if (current == null && filtered.Count > 0) current = filtered[0];
+
+            RedactionResult brief = TelemetryScanner.BuildHandoffBrief(
+                snap,
+                current != null ? current.id : "",
+                _includeGit,
+                _userGoal
+            );
+
+            DockPanel rightDock = new DockPanel();
+
+            // Detail Header
+            Border detHead = new Border
+            {
+                Padding = new Thickness(20, 14, 20, 12),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+            DockPanel dhRow = new DockPanel();
+            Border shieldBadge = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(9, 4, 9, 4),
+                Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(44, 255, 255, 255)),
+                BorderThickness = new Thickness(0.8),
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = new TextBlock
+                {
+                    Text = string.Format("本地自动脱敏 {0} 处", brief.count),
+                    FontSize = 11,
+                    Foreground = Brushes.White
+                }
+            };
+            DockPanel.SetDock(shieldBadge, Dock.Right);
+            dhRow.Children.Add(shieldBadge);
+
+            StackPanel dhLeft = new StackPanel();
+            dhLeft.Children.Add(new TextBlock
+            {
+                Text = current != null ? current.title : "跨端上下文接力",
+                FontSize = 14.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            dhLeft.Children.Add(new TextBlock
+            {
+                Text = current != null
+                    ? string.Format("来源: {0} · {1} · {2}", (current.engine ?? "").ToUpperInvariant(), current.model ?? "cli", current.cwd ?? snap.workspaceDir)
+                    : (snap.workspaceDir ?? ""),
+                FontFamily = MonoFont,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 3, 10, 0)
+            });
+            dhRow.Children.Add(dhLeft);
+            detHead.Child = dhRow;
+            DockPanel.SetDock(detHead, Dock.Top);
+            rightDock.Children.Add(detHead);
+
+            // Bottom Action Bar
+            Border actionBar = new Border
+            {
+                Padding = new Thickness(20, 12, 20, 14),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Background = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0))
+            };
+            StackPanel actStack = new StackPanel();
+
+            TextBox goalBox = new TextBox
+            {
+                Text = _userGoal,
+                Height = 32,
+                Padding = new Thickness(10, 5, 10, 5),
+                Foreground = Brushes.White,
+                CaretBrush = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            goalBox.TextChanged += delegate { _userGoal = goalBox.Text; };
+            actStack.Children.Add(goalBox);
+
+            DockPanel botRow = new DockPanel { LastChildFill = false };
+            string gitLabel = (snap.gitChangedFiles != null && snap.gitChangedFiles.Count > 0)
+                ? string.Format("{0} Git 变更 ({1})", _includeGit ? "✓" : "○", snap.gitChangedFiles.Count)
+                : (_includeGit ? "✓ 附带 Git 变更" : "○ 附带 Git 变更");
+            Button gitBtn = MakePillElementButton(
+                new TextBlock { Text = gitLabel, FontSize = 11.5, Foreground = Brushes.White },
+                new Thickness(10, 5, 10, 5),
+                false,
+                _includeGit
+            );
+            if (!string.IsNullOrEmpty(snap.gitBranch)) gitBtn.ToolTip = "当前分支: " + snap.gitBranch;
+            gitBtn.Click += delegate { _includeGit = !_includeGit; RebuildAll(); };
+            DockPanel.SetDock(gitBtn, Dock.Left);
+            botRow.Children.Add(gitBtn);
+
+            StackPanel rightCta = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            List<EngineTelemetry> engines = snap.engines ?? new List<EngineTelemetry>();
+            for (int i = 0; i < engines.Count; i++)
+            {
+                EngineTelemetry te = engines[i];
+                if (!te.available) continue;
+                string tid = te.id;
+                bool isTgt = _targetEngine == tid;
+                Button tb = MakePillElementButton(
+                    new TextBlock { Text = te.shortName, FontSize = 11, FontWeight = isTgt ? FontWeights.Bold : FontWeights.Medium, Foreground = Brushes.White },
+                    new Thickness(8.5, 4.5, 8.5, 4.5),
+                    false,
+                    isTgt
+                );
+                tb.Margin = new Thickness(0, 0, 4, 0);
+                tb.Click += delegate { _targetEngine = tid; RebuildAll(); };
+                rightCta.Children.Add(tb);
+            }
+
+            Button copyBtn = MakePillButton("复制简报", new Thickness(11, 5, 11, 5), false);
+            copyBtn.Margin = new Thickness(6, 0, 6, 0);
+            copyBtn.Click += delegate
+            {
+                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, current != null ? current.id : "", _includeGit, _userGoal);
+                System.Windows.Forms.Clipboard.SetText(rr.text);
+                ShowToast(rr.count > 0 ? string.Format("已自动脱敏 {0} 处并复制到剪贴板", rr.count) : "已复制接力简报到剪贴板");
+            };
+            rightCta.Children.Add(copyBtn);
+
+            Button launchBtn = MakePillButton("注入终端 ↗", new Thickness(12, 5, 12, 5), true);
+            launchBtn.Click += delegate
+            {
+                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, current != null ? current.id : "", _includeGit, _userGoal);
+                string msg;
+                CliResolver.LaunchInteractiveHandoff(_targetEngine, _settings.workspaceDir, rr.text, out msg);
+                ShowToast(msg);
+            };
+            rightCta.Children.Add(launchBtn);
+
+            DockPanel.SetDock(rightCta, Dock.Right);
+            botRow.Children.Add(rightCta);
+            actStack.Children.Add(botRow);
+            actionBar.Child = actStack;
+            DockPanel.SetDock(actionBar, Dock.Bottom);
+            rightDock.Children.Add(actionBar);
+
+            // Center Transcript Scroll
+            ScrollViewer trScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(20, 14, 20, 14) };
+            StackPanel trStack = new StackPanel();
+            List<SessionMessage> msgs = (current != null && current.recentMessages != null) ? current.recentMessages : new List<SessionMessage>();
+            int startIdx = Math.Max(0, msgs.Count - 5);
+            for (int i = startIdx; i < msgs.Count; i++)
+            {
+                SessionMessage m = msgs[i];
+                bool isUser = m.role == "user";
+                Grid turn = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+                turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+                turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                TextBlock roleTb = new TextBlock
+                {
+                    Text = isUser ? "USER" : "AGENT",
+                    FontFamily = MonoFont,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = new SolidColorBrush(isUser ? Color.FromRgb(147, 197, 253) : Color.FromArgb(175, 212, 212, 216)),
+                    Margin = new Thickness(0, 2, 0, 0)
+                };
+                Grid.SetColumn(roleTb, 0);
+                turn.Children.Add(roleTb);
+
+                TextBlock bodyTb = new TextBlock
+                {
+                    Text = m.text ?? "",
+                    FontSize = 12.5,
+                    LineHeight = 20,
+                    Foreground = Brushes.White,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                Grid.SetColumn(bodyTb, 1);
+                turn.Children.Add(bodyTb);
+                trStack.Children.Add(turn);
+            }
+            if (msgs.Count == 0)
+            {
+                trStack.Children.Add(new TextBlock
+                {
+                    Text = "点击左侧任意会话，自动提取上下文并生成本地脱敏接力单。",
+                    FontSize = 12.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231))
+                });
+            }
+            trScroll.Content = trStack;
+            rightDock.Children.Add(trScroll);
+
+            Grid.SetColumn(rightDock, 1);
+            split.Children.Add(rightDock);
+            return split;
+        }
+
+        private UIElement BuildEnginesView(DesktopSnapshot snap)
+        {
+            List<EngineTelemetry> engines = snap.engines ?? new List<EngineTelemetry>();
+            int runCnt = 0;
+            long tok5h = 0;
+            long netToday = 0;
+            long cacheToday = 0;
+            for (int i = 0; i < engines.Count; i++)
+            {
+                if (engines[i].isRunning) runCnt++;
+                tok5h += engines[i].tokens5h;
+                netToday += engines[i].inputTokensToday + engines[i].outputTokensToday;
+                cacheToday += engines[i].cachedTokensToday;
+            }
+
+            ScrollViewer sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(22, 18, 22, 22) };
+            StackPanel root = new StackPanel();
+
+            // Sheer 4-Col KPI Bar
+            Border kpiBox = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 0, 16)
+            };
+            Grid kpiGrid = new Grid();
+            for (int c = 0; c < 4; c++) kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            AddKpiCell(kpiGrid, 0, "运行中引擎", string.Format("{0} / {1}", runCnt, engines.Count), true);
+            AddKpiCell(kpiGrid, 1, "近 5h 窗口消耗", FormatTokens(tok5h), true);
+            AddKpiCell(kpiGrid, 2, "今日净消耗 Token", FormatTokens(netToday), true);
+            AddKpiCell(kpiGrid, 3, "今日缓存命中省流", FormatTokens(cacheToday), false);
+            kpiBox.Child = kpiGrid;
+            root.Children.Add(kpiBox);
+
+            // Single Sheer Divider List for All 4 Engines (Zero Separate Opaque Cards!)
+            Border listBox = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1)
+            };
+            StackPanel rows = new StackPanel();
+            for (int i = 0; i < engines.Count; i++)
+            {
+                EngineTelemetry eng = engines[i];
+                string eid = eng.id;
+                Grid row = new Grid { Margin = new Thickness(18, 14, 18, 14) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(195) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                // Col 0: Engine + Model
+                StackPanel c0 = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                StackPanel tLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                tLine.Children.Add(new Ellipse
+                {
+                    Width = 7,
+                    Height = 7,
+                    Margin = new Thickness(0, 0, 7, 0),
+                    Fill = new SolidColorBrush(!eng.available
+                        ? Color.FromArgb(110, 161, 161, 170)
+                        : (eng.quotaPercent >= 85 ? Color.FromRgb(251, 191, 36) : (eng.isRunning ? Color.FromRgb(52, 211, 153) : Color.FromArgb(160, 212, 212, 216))))
+                });
+                tLine.Children.Add(new TextBlock { Text = eng.name, FontSize = 13.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+                c0.Children.Add(tLine);
+                c0.Children.Add(new TextBlock
+                {
+                    Text = !eng.available ? "未安装" : string.Format("{0}{1}", eng.activeModel ?? "cli", !string.IsNullOrEmpty(eng.version) ? " · v" + eng.version : ""),
+                    FontFamily = MonoFont,
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
+                    Margin = new Thickness(14, 3, 0, 0)
+                });
+                Grid.SetColumn(c0, 0);
+                row.Children.Add(c0);
+
+                // Col 1: Capacity Bar
+                StackPanel c1 = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 18, 0) };
+                DockPanel mTop = new DockPanel();
+                int pct = Math.Min(100, Math.Max(0, eng.quotaPercent));
+                TextBlock pTb = new TextBlock { Text = string.Format("{0}%", pct), FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
+                DockPanel.SetDock(pTb, Dock.Right);
+                mTop.Children.Add(pTb);
+                mTop.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0} / {1}", FormatTokens(eng.tokens5h), FormatTokens(eng.windowBudget5h)),
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(215, 244, 244, 245))
+                });
+                c1.Children.Add(mTop);
+
+                Grid bar = new Grid { Height = 6, Margin = new Thickness(0, 6, 0, 6) };
+                bar.Children.Add(new Border { CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)) });
+                if (eng.available && pct > 0)
+                {
+                    bar.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(3),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Width = 220.0 * (pct / 100.0),
+                        Background = new SolidColorBrush(pct >= 85 ? Color.FromRgb(251, 191, 36) : Color.FromRgb(96, 165, 250))
+                    });
+                }
+                c1.Children.Add(bar);
+
+                DockPanel mBot = new DockPanel();
+                TextBlock rst = new TextBlock { Text = eng.resetText ?? "5h 窗口满血空闲", FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231)) };
+                DockPanel.SetDock(rst, Dock.Right);
+                mBot.Children.Add(rst);
+                mBot.Children.Add(new TextBlock
+                {
+                    Text = string.Format("今日 {0} 会话 · 缓存省流 {1}", eng.sessionsToday, FormatTokens(eng.cachedTokensToday)),
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231))
+                });
+                c1.Children.Add(mBot);
+                Grid.SetColumn(c1, 1);
+                row.Children.Add(c1);
+
+                // Col 2: Budget Tier Buttons
+                StackPanel c2 = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                for (int t = 0; t < BudgetTiers.Length; t++)
+                {
+                    long tierVal = BudgetTiers[t];
+                    bool isCurTier = Math.Abs(eng.windowBudget5h - tierVal) < 50000L;
+                    Button tb = MakePillElementButton(
+                        new TextBlock { Text = BudgetLabels[t], FontSize = 10.5, FontWeight = isCurTier ? FontWeights.Bold : FontWeights.Normal, Foreground = Brushes.White },
+                        new Thickness(7, 4, 7, 4),
+                        false,
+                        isCurTier
+                    );
+                    tb.Margin = new Thickness(0, 0, 3, 0);
+                    tb.Click += delegate
+                    {
+                        _settings.budgets5h[eid] = tierVal;
+                        SettingsStore.Save(_settings);
+                        if (RefreshRequested != null) RefreshRequested();
+                        if (SettingsChanged != null) SettingsChanged();
+                    };
+                    c2.Children.Add(tb);
+                }
+                Grid.SetColumn(c2, 2);
+                row.Children.Add(c2);
+
+                rows.Children.Add(row);
+                if (i < engines.Count - 1)
+                {
+                    rows.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)) });
+                }
+            }
+            listBox.Child = rows;
+            root.Children.Add(listBox);
+            sv.Content = root;
+            return sv;
+        }
+
+        private static void AddKpiCell(Grid grid, int col, string label, string val, bool rightBorder)
+        {
+            Border b = new Border
+            {
+                Padding = new Thickness(16, 12, 16, 12),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, rightBorder ? 1 : 0, 0)
+            };
+            StackPanel sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)) });
+            sp.Children.Add(new TextBlock { Text = val, FontSize = 18.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, Margin = new Thickness(0, 4, 0, 0) });
+            b.Child = sp;
+            Grid.SetColumn(b, col);
+            grid.Children.Add(b);
+        }
+
+        private UIElement BuildSettingsView(DesktopSnapshot snap)
+        {
+            ScrollViewer sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(22, 18, 22, 22) };
+            Border panel = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1)
+            };
+            StackPanel list = new StackPanel();
+
+            // Row 1: Cursor Rim Light & Force-Press
+            Button rimToggle = MakePillButton(IsLiquidMode ? "已开启" : "已关闭", new Thickness(12, 5, 12, 5), IsLiquidMode);
+            rimToggle.Click += delegate
+            {
+                _settings.uiSkin = IsLiquidMode ? "minimal" : "liquid";
+                SettingsStore.Save(_settings);
+                ApplyShellMaterial();
+                SyncRenderLoop();
+                RebuildAll();
+                if (SettingsChanged != null) SettingsChanged();
+            };
+            list.Children.Add(MakeSettingRow("光标追光高光与物理按压回弹", "开启时边框高光实时跟随鼠标并在按压时产生弹性缩放；关闭时 0% 动效开销", rimToggle, true));
+
+            // Row 2: Desktop Top Bar
+            Button dockToggle = MakePillButton(_settings.dockVisible ? "显示中" : "已隐藏", new Thickness(12, 5, 12, 5), _settings.dockVisible);
+            dockToggle.Click += delegate
+            {
+                _settings.dockVisible = !_settings.dockVisible;
+                SettingsStore.Save(_settings);
+                RebuildAll();
+                if (SettingsChanged != null) SettingsChanged();
+            };
+            list.Children.Add(MakeSettingRow("桌面顶部悬浮状态条", "在屏幕顶部常驻透明多引擎胶囊条", dockToggle, true));
+
+            // Row 3: Startup
+            bool startOn = ShortcutHelper.StartupEnabled();
+            Button startToggle = MakePillButton(startOn ? "已开启" : "已关闭", new Thickness(12, 5, 12, 5), startOn);
+            startToggle.Click += delegate
+            {
+                ShortcutHelper.SetStartupEnabled(!startOn);
+                if (RefreshRequested != null) RefreshRequested();
+            };
+            list.Children.Add(MakeSettingRow("登录 Windows 自动静默启动", "开机自动在右下角系统托盘就绪", startToggle, true));
+
+            // Row 4: Open Browser Web UI
+            Button webBtn = MakePillButton("在浏览器打开 Web 版 ↗", new Thickness(12, 5, 12, 5), false);
+            webBtn.Click += delegate { if (OpenWebRequested != null) OpenWebRequested(); };
+            list.Children.Add(MakeSettingRow("备用本地浏览器工作台", "如需在浏览器标签页中使用，可打开 127.0.0.1 本地鉴权页面", webBtn, false));
+
+            panel.Child = list;
+            sv.Content = panel;
+            return sv;
+        }
+
+        private static UIElement MakeSettingRow(string title, string desc, UIElement rightControl, bool bottomBorder)
+        {
+            Border row = new Border
+            {
+                Padding = new Thickness(18, 14, 18, 14),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)),
+                BorderThickness = new Thickness(0, 0, 0, bottomBorder ? 1 : 0)
+            };
+            DockPanel dp = new DockPanel();
+            DockPanel.SetDock(rightControl, Dock.Right);
+            dp.Children.Add(rightControl);
+
+            StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            left.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
+            left.Children.Add(new TextBlock { Text = desc, FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231)), Margin = new Thickness(0, 2, 0, 0) });
+            dp.Children.Add(left);
+            row.Child = dp;
+            return row;
+        }
+
+        public static void RenderStudioPreviewPng(DesktopSnapshot snap, string viewName, int opacityPct, string outPngPath)
+        {
+            AppSettings s = snap != null && snap.settings != null ? snap.settings : new AppSettings();
+            s.glassOpacity = opacityPct;
+            s.uiSkin = "liquid";
+            WpfStudioWindow win = new WpfStudioWindow(s);
+            win._view = viewName;
+            win.UpdateSnapshot(snap);
+            win._shellRoot.Width = 1000;
+            win._shellRoot.Height = 620;
+            win.StepPhysics(new Point(460, 180));
+            win.Content = null;
+            WpfDockWindow.SaveElementOverWallpaperPng(win._shellRoot, outPngPath, 28);
+            win.Close();
+        }
+    }
+}

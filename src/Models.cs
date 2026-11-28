@@ -62,6 +62,7 @@ namespace AgentDock
         public int dockY { get; set; }
         public string workspaceDir { get; set; }
         public string uiSkin { get; set; }
+        public int glassOpacity { get; set; }
         public Dictionary<string, long> budgets5h { get; set; }
 
         public AppSettings()
@@ -71,7 +72,8 @@ namespace AgentDock
             dockX = -1;
             dockY = -1;
             workspaceDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            uiSkin = "minimal";
+            uiSkin = "liquid";
+            glassOpacity = 26;
             budgets5h = new Dictionary<string, long>();
             budgets5h["agy"] = 1200000L;
             budgets5h["claude"] = 800000L;

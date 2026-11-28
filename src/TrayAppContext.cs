@@ -11,6 +11,7 @@ namespace AgentDock
     {
         private readonly AppSettings _settings;
         private readonly WpfDockWindow _dockWindow;
+        private WpfStudioWindow _studioWindow;
         private readonly LocalWebServer _webServer;
         private readonly NotifyIcon _trayIcon;
         private readonly Icon _programIcon;
@@ -71,7 +72,9 @@ namespace AgentDock
                 {
                     _dockWindow.Dispatcher.BeginInvoke((Action)delegate
                     {
-                        _dockWindow.UpdateSnapshot(_webServer.GetOrCollectSnapshot());
+                        DesktopSnapshot latest = _webServer.GetOrCollectSnapshot();
+                        _dockWindow.UpdateSnapshot(latest);
+                        if (_studioWindow != null) _studioWindow.UpdateSnapshot(latest);
                         UpdateTrayMenus();
                     });
                 }
@@ -85,7 +88,8 @@ namespace AgentDock
                 _dockWindow.SetExpanded(true);
                 SyncDockVisibility();
             });
-            menu.Items.Add("打开大屏工作台 (Workbench)", null, delegate { OpenDashboard(); });
+            menu.Items.Add("打开透明桌面主界面 (Native Crystal)", null, delegate { OpenDashboard(); });
+            menu.Items.Add("在浏览器打开 Web 版", null, delegate { OpenBrowserWebDashboard(); });
             _toggleDockItem = new ToolStripMenuItem("显示桌面悬浮灵动岛", null, delegate
             {
                 _settings.dockVisible = !_settings.dockVisible;
@@ -181,6 +185,7 @@ namespace AgentDock
                         _dockWindow.Dispatcher.BeginInvoke((Action)delegate
                         {
                             _dockWindow.UpdateSnapshot(snap);
+                            if (_studioWindow != null) _studioWindow.UpdateSnapshot(snap);
                             UpdateTrayMenus();
                         });
                     }
@@ -252,6 +257,37 @@ namespace AgentDock
 
         public void OpenDashboard()
         {
+            try
+            {
+                if (_studioWindow == null)
+                {
+                    _studioWindow = new WpfStudioWindow(_settings);
+                    _studioWindow.RefreshRequested += RefreshSnapshotAsync;
+                    _studioWindow.OpenWebRequested += OpenBrowserWebDashboard;
+                    _studioWindow.SettingsChanged += delegate
+                    {
+                        DesktopSnapshot latest = _webServer.GetOrCollectSnapshot();
+                        latest.settings = _settings;
+                        _dockWindow.UpdateSnapshot(latest);
+                        SyncDockVisibility();
+                    };
+                }
+                _studioWindow.UpdateSnapshot(_webServer.GetOrCollectSnapshot());
+                if (!_studioWindow.IsVisible) _studioWindow.Show();
+                if (_studioWindow.WindowState == System.Windows.WindowState.Minimized)
+                {
+                    _studioWindow.WindowState = System.Windows.WindowState.Normal;
+                }
+                _studioWindow.Activate();
+            }
+            catch
+            {
+                OpenBrowserWebDashboard();
+            }
+        }
+
+        public void OpenBrowserWebDashboard()
+        {
             string url = string.Format("http://127.0.0.1:{0}/#token={1}", _webServer.Port, Uri.EscapeDataString(_webServer.Token));
             string browser = CliResolver.ExtractEdgeOrChromePath();
             try
@@ -321,6 +357,7 @@ namespace AgentDock
             _exiting = true;
             try { _refreshTimer.Stop(); } catch { }
             try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
+            try { if (_studioWindow != null) _studioWindow.Hide(); } catch { }
             try { _dockWindow.Close(); } catch { }
             try { _webServer.Dispose(); } catch { }
             ExitThread();
