@@ -809,8 +809,9 @@ textarea {
 
 .dock-right-cta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 /* Segmented Control (shadcn / cc-switch style) */

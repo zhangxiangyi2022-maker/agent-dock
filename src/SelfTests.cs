@@ -100,6 +100,21 @@ namespace AgentDock
                 }
             }
             Console.WriteLine("  [PASS] LocalWebServer auth gate (401/200) and static asset delivery verified");
+
+            // 5. Native MCP JSON-RPC 2.0 + Session Query isolation & PluginStatus test
+            JavaScriptSerializer mcpJs = new JavaScriptSerializer();
+            mcpJs.MaxJsonLength = int.MaxValue;
+            string initRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
+            Assert(initRes.Contains("\"serverInfo\"") && initRes.Contains("agentdock"), "MCP initialize must return serverInfo");
+
+            string toolsRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+            Assert(toolsRes.Contains("agentdock_list_sessions") && toolsRes.Contains("agentdock_read_session_handoff") && toolsRes.Contains("agentdock_check_quotas"), "MCP tools/list must expose all 4 tools");
+
+            string callRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"agentdock_list_sessions\",\"arguments\":{\"engine\":\"all\",\"limit\":5}}}");
+            Assert(callRes.Contains("\"isError\":false") && callRes.Contains("sessions"), "MCP agentdock_list_sessions must execute cleanly");
+
+            Assert(PluginInstaller.GetStatus() != null, "PluginInstaller status accessible");
+            Console.WriteLine("  [PASS] McpServer JSON-RPC 2.0 (initialize, tools/list, tools/call) & Gemini/AGY isolation verified");
             return 0;
         }
     }

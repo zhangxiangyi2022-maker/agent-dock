@@ -1023,6 +1023,22 @@ namespace AgentDock
             };
             rightBadges.Children.Add(aiSumBtn);
 
+            Button mcpBtn = MakePillElementButton(
+                new TextBlock { Text = "/mcp 直呼", FontSize = 11, Foreground = Brushes.White },
+                new Thickness(8.5, 4, 8.5, 4),
+                false,
+                false
+            );
+            mcpBtn.ToolTip = "复制 /agentdock MCP 跨端直呼命令，贴进 Antigravity / Claude / Codex 直接读取该 Session 原上下文";
+            mcpBtn.Margin = new Thickness(0, 0, 6, 0);
+            mcpBtn.Click += delegate
+            {
+                string cmd = string.Format("/agentdock 请通过 MCP 在同一项目目录隔离条件下读取 session_id=\"{0}\" 接着往下开发", curSessId);
+                System.Windows.Forms.Clipboard.SetText(cmd);
+                ShowToast("已复制 /agentdock MCP 直呼指令（零拷贝直接跨端读 Session！）");
+            };
+            rightBadges.Children.Add(mcpBtn);
+
             Button previewToggleBtn = MakePillElementButton(
                 new TextBlock { Text = _showFullBriefPreview ? "返回脉络" : "预览接管单", FontSize = 11, Foreground = Brushes.White },
                 new Thickness(9, 4, 9, 4),
@@ -1627,6 +1643,28 @@ namespace AgentDock
                 BorderThickness = new Thickness(1)
             };
             StackPanel list = new StackPanel();
+
+            // Row -1: /agentdock Native Plugin & MCP Cross-Agent Bridge Installer
+            PluginInstallStatus pStat = (snap != null && snap.pluginStatus != null) ? snap.pluginStatus : PluginInstaller.GetStatus();
+            Button installPluginBtn = MakePillButton(
+                (pStat.antigravityInstalled && pStat.claudeInstalled && pStat.codexInstalled) ? "✓ 重置/更新全平台 MCP" : "⚡ 一键装入 /agentdock + MCP",
+                new Thickness(12, 5, 12, 5),
+                true
+            );
+            installPluginBtn.Click += delegate
+            {
+                string msg;
+                PluginInstaller.InstallEverywhere(out msg);
+                if (RefreshRequested != null) RefreshRequested();
+                RebuildAll();
+                ShowToast(msg);
+            };
+            list.Children.Add(MakeSettingRow(
+                "原生 /agentdock 插件与 MCP 跨端直读（免手动复制）",
+                pStat.summaryText + " — 装好后可在 AGY / Claude / Codex 直接输入 /agentdock 接手指定 Session！",
+                installPluginBtn,
+                true
+            ));
 
             // Row 0: Default Launch Mode (Desktop GUI vs Terminal CLI)
             Button launchPrefBtn = MakePillButton(

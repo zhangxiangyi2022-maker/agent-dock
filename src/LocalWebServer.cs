@@ -513,6 +513,17 @@ namespace AgentDock
                         });
                         return;
                     }
+
+                    if (req.HttpMethod == "POST" && path == "/api/plugin/install")
+                    {
+                        string msg;
+                        bool ok = PluginInstaller.InstallEverywhere(out msg);
+                        DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(_settings);
+                        SetLatestSnapshot(snap);
+                        if (_onSettingsUpdated != null) _onSettingsUpdated();
+                        WriteJson(res, ok ? 200 : 500, new { ok = ok, message = msg, snapshot = snap });
+                        return;
+                    }
                 }
 
                 WriteJson(res, 404, new { error = "not_found" });

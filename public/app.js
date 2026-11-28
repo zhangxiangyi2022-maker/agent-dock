@@ -660,6 +660,24 @@ function renderHandoffView(snap) {
           state.summarizing ? '浓缩中...' : hasDistilled ? '还原全量包' : 'AI 浓缩'
         ),
         el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn',
+            style: 'height:26px;padding:0 9px;font-size:11.5px;',
+            title: '复制 /agentdock MCP 跨端直呼指令',
+            onClick: async () => {
+              const mcpCmd = `/agentdock 请通过 MCP 在同目录隔离条件下读取 session_id="${curId}" 接着往下开发`;
+              await api('/api/handoff/send', {
+                method: 'POST',
+                body: JSON.stringify({ action: 'copy', targetEngine: state.targetEngine, text: mcpCmd }),
+              });
+              showToast('已复制 /agentdock MCP 直呼指令！');
+            },
+          },
+          '/mcp 直呼'
+        ),
+        el(
           'span',
           { className: 'shield-pill' },
           icon('shield', 12),
@@ -1027,9 +1045,31 @@ function renderSettingsView(snap) {
     placeholder: 'http://127.0.0.1:11434',
   });
 
+  const pStat = snap.pluginStatus || {};
   const panel = el(
     'div',
     { className: 'list-panel', glass: true, physKey: 'settings-panel' },
+    el(
+      'div',
+      { className: 'setting-row' },
+      el(
+        'div',
+        null,
+        el('div', { className: 'set-title', text: '原生 /agentdock 插件与 MCP 跨端直读（免手动复制）' }),
+        el('div', { className: 'set-desc', text: `${pStat.summaryText || '一键注入 MCP 至 AGY / Claude / Codex / Gemini'} — 装好后新开对话敲 /agentdock 即可直读指定 Session` })
+      ),
+      el('button', {
+        type: 'button',
+        className: 'btn primary',
+        text: pStat.antigravityInstalled && pStat.claudeInstalled && pStat.codexInstalled ? '✓ 更新全平台 MCP' : '⚡ 一键安装全平台',
+        onClick: async () => {
+          const res = await api('/api/plugin/install', { method: 'POST', body: '{}' });
+          if (res.snapshot) state.snapshot = res.snapshot;
+          render();
+          showToast(res.message || 'MCP 插件安装完成');
+        },
+      })
+    ),
     el(
       'div',
       { className: 'setting-row' },

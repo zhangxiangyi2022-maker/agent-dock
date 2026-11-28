@@ -41,6 +41,14 @@ namespace AgentDock
             "\\*\\*\\* (?:Update|Add|Delete) File:\\s*([^\\r\\n]{2,240})",
             RegexOptions.Compiled
         );
+        private static readonly Regex DriveCodePathRegex = new Regex(
+            "([A-Za-z]:[/\\\\][^\\r\\n\\t\"<>|*?]{3,210}\\.(?:cs|ps1|js|mjs|ts|tsx|jsx|css|html|json|py|md|rs|go|toml|cmd|vbs|yaml|yml))",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase
+        );
+        private static readonly Regex FileUriRegex = new Regex(
+            "file:///([A-Za-z]:/[^)\"\\s\\r\\n#]{4,220})",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase
+        );
 
         private static long ToUnixMs(DateTime dtUtc)
         {
@@ -120,11 +128,35 @@ namespace AgentDock
 
             if (rawLine.Contains("Path\"") || rawLine.Contains("file_path\"") || rawLine.Contains("TargetFile\"") || rawLine.Contains("target_file\""))
             {
-                MatchCollection mc = JsonFilePathRegex.Matches(rawLine);
+                string unescaped = rawLine.Replace("\\\"", "\"").Replace("\\\\", "\\");
+                MatchCollection mc = JsonFilePathRegex.Matches(unescaped);
                 for (int i = 0; i < mc.Count && targetList.Count < 28; i++)
                 {
-                    string p = mc[i].Groups[1].Value.Replace("\\\\", "\\").Trim();
-                    AddCleanPathIfCodeFile(p, targetList, seen);
+                    AddCleanPathIfCodeFile(mc[i].Groups[1].Value.Trim(), targetList, seen);
+                }
+            }
+
+            if (rawLine.Contains(":\\") || rawLine.Contains(":/"))
+            {
+                string normLine = rawLine.Replace("\\\\", "\\").Replace("\\/", "/");
+                MatchCollection mcDrv = DriveCodePathRegex.Matches(normLine);
+                for (int i = 0; i < mcDrv.Count && targetList.Count < 28; i++)
+                {
+                    AddCleanPathIfCodeFile(mcDrv[i].Groups[1].Value.Trim(), targetList, seen);
+                }
+            }
+
+            if (rawLine.Contains("file:///"))
+            {
+                MatchCollection mcUri = FileUriRegex.Matches(rawLine);
+                for (int i = 0; i < mcUri.Count && targetList.Count < 28; i++)
+                {
+                    try
+                    {
+                        string decoded = Uri.UnescapeDataString(mcUri[i].Groups[1].Value).Replace('/', '\\').Trim();
+                        AddCleanPathIfCodeFile(decoded, targetList, seen);
+                    }
+                    catch { }
                 }
             }
 
@@ -142,9 +174,12 @@ namespace AgentDock
         private static void AddCleanPathIfCodeFile(string path, List<string> targetList, HashSet<string> seen)
         {
             if (string.IsNullOrEmpty(path)) return;
-            // Ignore internal scratch/brain logs so only real project files are listed
-            if (path.IndexOf("\\.gemini\\antigravity\\brain\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
-            if (path.IndexOf("/.gemini/antigravity/brain/", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            // Ignore internal scratch/brain logs, temp dirs, or system configs so only real project code files are listed
+            if (path.IndexOf("\\.gemini\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.IndexOf("/.gemini/", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.IndexOf("\\AppData\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.IndexOf("\\Temp\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.IndexOf("\\node_modules\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) return;
 
             string norm = Redactor.Redact(path).text;
@@ -376,8 +411,169 @@ namespace AgentDock
             }
 
             pf.fullMessages = allMsgs;
+            s.cwd = InferWorkspaceFromTouchedFiles(s.touchedFiles);
             BuildSessionMilestonesAndPreview(s, allMsgs);
             if (string.IsNullOrEmpty(s.title)) s.title = "Antigravity 会话";
+            pf.summary = s;
+            return pf;
+        }
+
+        private static string InferWorkspaceFromTouchedFiles(List<string> touchedFiles)
+        {
+            if (touchedFiles == null || touchedFiles.Count == 0) return "";
+            Dictionary<string, int> repoCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < touchedFiles.Count; i++)
+            {
+                string f = touchedFiles[i];
+                if (string.IsNullOrEmpty(f)) continue;
+                try
+                {
+                    if (!Path.IsPathRooted(f)) continue;
+                    string dir = Directory.Exists(f) ? f : Path.GetDirectoryName(f);
+                    string matchedRoot = "";
+                    string cur = dir;
+                    for (int up = 0; up < 7 && !string.IsNullOrEmpty(cur); up++)
+                    {
+                        if (Directory.Exists(Path.Combine(cur, ".git")))
+                        {
+                            matchedRoot = cur;
+                            break;
+                        }
+                        cur = Path.GetDirectoryName(cur);
+                    }
+                    string candidate = !string.IsNullOrEmpty(matchedRoot) ? matchedRoot : dir;
+                    if (!string.IsNullOrEmpty(candidate) && candidate.IndexOf("\\.gemini\\", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        int old = repoCounts.ContainsKey(candidate) ? repoCounts[candidate] : 0;
+                        repoCounts[candidate] = old + 1;
+                    }
+                }
+                catch { }
+            }
+
+            string best = "";
+            int bestScore = 0;
+            foreach (KeyValuePair<string, int> kv in repoCounts)
+            {
+                if (kv.Value > bestScore)
+                {
+                    bestScore = kv.Value;
+                    best = kv.Key;
+                }
+            }
+            return best;
+        }
+
+        private static ParsedSessionFile ParseGeminiCliSession(FileInfo fi)
+        {
+            ParsedSessionFile pf = new ParsedSessionFile();
+            pf.tokenEvents = new List<TokenEvent>();
+            SessionSummary s = new SessionSummary();
+            s.engine = "gemini";
+            s.id = "gemini:" + Path.GetFileNameWithoutExtension(fi.Name);
+            s.updatedUnixMs = ToUnixMs(fi.LastWriteTimeUtc);
+            s.updatedIso = fi.LastWriteTimeUtc.ToString("o");
+
+            // Companion .project_root file holds exact repo path
+            try
+            {
+                DirectoryInfo chatsDir = fi.Directory;
+                DirectoryInfo slugDir = chatsDir != null ? chatsDir.Parent : null;
+                if (slugDir != null)
+                {
+                    string prFile = Path.Combine(slugDir.FullName, ".project_root");
+                    if (File.Exists(prFile))
+                    {
+                        string rootTxt = File.ReadAllText(prFile, Encoding.UTF8).Trim();
+                        if (!string.IsNullOrEmpty(rootTxt)) s.cwd = rootTxt;
+                    }
+                }
+            }
+            catch { }
+
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            js.MaxJsonLength = int.MaxValue;
+            List<SessionMessage> allMsgs = new List<SessionMessage>();
+            HashSet<string> seenFiles = new HashSet<string>();
+
+            using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
+            {
+                string line;
+                while ((line = sr.ReadLine()) != null)
+                {
+                    if (string.IsNullOrEmpty(line)) continue;
+                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+                    try
+                    {
+                        Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
+                        if (row == null) continue;
+
+                        string sid = AsStr(row, "sessionId");
+                        if (!string.IsNullOrEmpty(sid)) s.id = "gemini:" + sid;
+
+                        string ts = AsStr(row, "timestamp") ?? AsStr(row, "lastUpdated");
+                        DateTime dtUtc;
+                        bool hasTime = TryParseIsoUtc(ts, out dtUtc);
+                        if (hasTime)
+                        {
+                            long ms = ToUnixMs(dtUtc);
+                            if (ms > s.updatedUnixMs)
+                            {
+                                s.updatedUnixMs = ms;
+                                s.updatedIso = dtUtc.ToString("o");
+                            }
+                        }
+
+                        string t = AsStr(row, "type");
+                        if (t == "user" || t == "gemini" || t == "model")
+                        {
+                            string txt = ExtractClaudeContent(row.ContainsKey("content") ? row["content"] : null);
+                            if (string.IsNullOrEmpty(txt) && row.ContainsKey("content") && row["content"] != null)
+                            {
+                                txt = ExtractCodexContent(row["content"]);
+                            }
+                            if (!string.IsNullOrEmpty(txt) && txt.IndexOf("<session_context>", StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                if (t == "user" && string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(txt);
+                                allMsgs.Add(new SessionMessage
+                                {
+                                    role = (t == "user") ? "user" : "assistant",
+                                    text = CleanFullTurnText(txt, 2800),
+                                    timestamp = ts ?? ""
+                                });
+                            }
+
+                            string m = AsStr(row, "model");
+                            if (!string.IsNullOrEmpty(m)) s.model = m;
+                            Dictionary<string, object> tok = AsDict(row.ContainsKey("tokens") ? row["tokens"] : null);
+                            if (tok != null)
+                            {
+                                long inp = ToLong(tok.ContainsKey("input") ? tok["input"] : null);
+                                long outp = ToLong(tok.ContainsKey("output") ? tok["output"] : null);
+                                long cached = ToLong(tok.ContainsKey("cached") ? tok["cached"] : null);
+                                if (inp > 0 || outp > 0 || cached > 0)
+                                {
+                                    TokenEvent ev = new TokenEvent();
+                                    ev.unixMs = hasTime ? ToUnixMs(dtUtc) : ToUnixMs(fi.LastWriteTimeUtc);
+                                    ev.inputTokens = inp;
+                                    ev.outputTokens = outp;
+                                    ev.cachedTokens = cached;
+                                    ev.model = s.model ?? "gemini";
+                                    pf.tokenEvents.Add(ev);
+                                    s.totalTokens += inp + outp;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (string.IsNullOrEmpty(s.cwd)) s.cwd = InferWorkspaceFromTouchedFiles(s.touchedFiles);
+            pf.fullMessages = allMsgs;
+            BuildSessionMilestonesAndPreview(s, allMsgs);
+            if (string.IsNullOrEmpty(s.title)) s.title = "Gemini CLI 会话";
             pf.summary = s;
             return pf;
         }
@@ -858,7 +1054,9 @@ namespace AgentDock
             List<ParsedSessionFile> codexParsed = new List<ParsedSessionFile>();
             for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession));
 
+            List<FileInfo> geminiFiles = FindRecentFiles(Path.Combine(home, ".gemini", "tmp"), "session-*.jsonl", 120);
             List<ParsedSessionFile> geminiParsed = new List<ParsedSessionFile>();
+            for (int i = 0; i < geminiFiles.Count; i++) geminiParsed.Add(GetOrParseFile(geminiFiles[i], ParseGeminiCliSession));
 
             snap.engines.Add(BuildEngineTelemetry("agy", agyParsed, rawSettings));
             snap.engines.Add(BuildEngineTelemetry("claude", claudeOnlyParsed, rawSettings));
@@ -876,21 +1074,113 @@ namespace AgentDock
             snap.engines.Add(dsTel);
 
             // Compute Full-History & 7-Day Usage Ledger (Today + All-Time Total + Estimated API USD Value!)
-            snap.ledger = BuildUsageLedger(new List<List<ParsedSessionFile>> { agyParsed, rawClaudeParsed, codexParsed });
+            snap.ledger = BuildUsageLedger(new List<List<ParsedSessionFile>> { agyParsed, rawClaudeParsed, codexParsed, geminiParsed });
+            snap.pluginStatus = PluginInstaller.GetStatus();
 
             List<SessionSummary> allSessions = new List<SessionSummary>();
-            for (int i = 0; i < agyParsed.Count && i < 5; i++) allSessions.Add(agyParsed[i].summary);
-            for (int i = 0; i < rawClaudeParsed.Count && i < 5; i++) allSessions.Add(rawClaudeParsed[i].summary);
-            for (int i = 0; i < codexParsed.Count && i < 5; i++) allSessions.Add(codexParsed[i].summary);
+            for (int i = 0; i < agyParsed.Count && i < 18; i++)
+            {
+                if (agyParsed[i].summary.messageCount > 0) allSessions.Add(agyParsed[i].summary);
+            }
+            for (int i = 0; i < rawClaudeParsed.Count && i < 10; i++)
+            {
+                if (rawClaudeParsed[i].summary.messageCount > 0) allSessions.Add(rawClaudeParsed[i].summary);
+            }
+            for (int i = 0; i < codexParsed.Count && i < 10; i++)
+            {
+                if (codexParsed[i].summary.messageCount > 0) allSessions.Add(codexParsed[i].summary);
+            }
+            for (int i = 0; i < geminiParsed.Count && i < 8; i++)
+            {
+                if (geminiParsed[i].summary.messageCount > 0) allSessions.Add(geminiParsed[i].summary);
+            }
 
             allSessions.Sort(delegate(SessionSummary a, SessionSummary b)
             {
                 return b.updatedUnixMs.CompareTo(a.updatedUnixMs);
             });
-            if (allSessions.Count > 14) allSessions.RemoveRange(14, allSessions.Count - 14);
+            if (allSessions.Count > 24) allSessions.RemoveRange(24, allSessions.Count - 24);
             snap.sessions = allSessions;
 
             return snap;
+        }
+
+        public static List<SessionSummary> QuerySessions(string workspaceFilter, string engineFilter, string keyword, int maxCount)
+        {
+            AppSettings s = SettingsStore.Load();
+            CollectSnapshot(s);
+
+            List<SessionSummary> list = new List<SessionSummary>();
+            lock (CacheLock)
+            {
+                foreach (KeyValuePair<string, ParsedSessionFile> kv in SessionById)
+                {
+                    if (kv.Value == null || kv.Value.summary == null || kv.Value.summary.messageCount <= 0) continue;
+                    SessionSummary sum = kv.Value.summary;
+                    if (!string.IsNullOrEmpty(engineFilter) && !string.Equals(engineFilter, "all", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.Equals(sum.engine, engineFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                    }
+                    if (!string.IsNullOrEmpty(workspaceFilter))
+                    {
+                        string wf = workspaceFilter.Trim().TrimEnd('\\', '/');
+                        string cw = (sum.cwd ?? "").Trim().TrimEnd('\\', '/');
+                        if (string.IsNullOrEmpty(cw) || cw.IndexOf(wf, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    }
+                    if (!string.IsNullOrEmpty(keyword))
+                    {
+                        string kw = keyword.Trim();
+                        bool match = (!string.IsNullOrEmpty(sum.title) && sum.title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                            || (!string.IsNullOrEmpty(sum.preview) && sum.preview.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                            || (!string.IsNullOrEmpty(sum.cwd) && sum.cwd.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (!match && sum.touchedFiles != null)
+                        {
+                            for (int f = 0; f < sum.touchedFiles.Count; f++)
+                            {
+                                if (sum.touchedFiles[f].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) { match = true; break; }
+                            }
+                        }
+                        if (!match) continue;
+                    }
+                    list.Add(sum);
+                }
+            }
+
+            list.Sort(delegate(SessionSummary a, SessionSummary b) { return b.updatedUnixMs.CompareTo(a.updatedUnixMs); });
+            if (maxCount > 0 && list.Count > maxCount) list.RemoveRange(maxCount, list.Count - maxCount);
+            return list;
+        }
+
+        public static string ReadSessionTurnSlice(string sessionId, int startFromEnd, int count)
+        {
+            AppSettings s = SettingsStore.Load();
+            CollectSnapshot(s);
+            ParsedSessionFile pf = null;
+            lock (CacheLock)
+            {
+                SessionById.TryGetValue(sessionId ?? "", out pf);
+            }
+            if (pf == null || pf.fullMessages == null || pf.fullMessages.Count == 0)
+            {
+                return "未找到对应 session 记录或该会话暂无文字消息。";
+            }
+
+            int total = pf.fullMessages.Count;
+            int take = Math.Max(1, Math.Min(30, count <= 0 ? 12 : count));
+            int endExclusive = Math.Max(1, total - Math.Max(0, startFromEnd));
+            int begin = Math.Max(0, endExclusive - take);
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(string.Format("# Session `{0}` 历史轮次切片 (显示第 {1}~{2} 轮 / 共 {3} 轮)", sessionId, begin + 1, endExclusive, total));
+            sb.AppendLine();
+            for (int i = begin; i < endExclusive; i++)
+            {
+                SessionMessage m = pf.fullMessages[i];
+                sb.AppendLine(string.Format("### [{0} #{1}] {2}", m.role == "user" ? "USER" : "ASSISTANT", i + 1, m.timestamp ?? ""));
+                sb.AppendLine(m.text ?? "");
+                sb.AppendLine();
+            }
+            return Redactor.Redact(sb.ToString()).text;
         }
 
         private static UsageLedger BuildUsageLedger(List<List<ParsedSessionFile>> groups)

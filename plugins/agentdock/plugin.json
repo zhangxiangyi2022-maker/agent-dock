@@ -1,0 +1,4 @@
+{
+  "name": "agentdock",
+  "description": "Cross-agent Session Takeover MCP server & /agentdock skill for Antigravity, Claude Code, Codex, and Gemini CLI"
+}

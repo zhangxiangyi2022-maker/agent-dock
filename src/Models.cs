@@ -145,6 +145,7 @@ namespace AgentDock
         public bool desktopShortcutExists { get; set; }
         public bool deepseekKeyConfigured { get; set; }
         public string deepseekModeLabel { get; set; }
+        public PluginInstallStatus pluginStatus { get; set; }
         public UsageLedger ledger { get; set; }
         public List<EngineTelemetry> engines { get; set; }
         public List<SessionSummary> sessions { get; set; }

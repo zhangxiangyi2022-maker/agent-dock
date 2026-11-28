@@ -33,6 +33,9 @@ if ($PackageZip) {
     Copy-Item (Join-Path $root "LICENSE") (Join-Path $stageDir "LICENSE")
     Copy-Item -Recurse (Join-Path $root "src") (Join-Path $stageDir "src")
     Copy-Item -Recurse (Join-Path $root "public") (Join-Path $stageDir "public")
+    if (Test-Path (Join-Path $root "plugins")) {
+        Copy-Item -Recurse (Join-Path $root "plugins") (Join-Path $stageDir "plugins")
+    }
 
     $zipPath = Join-Path $distDir "AgentDock-v1.0.0-win.zip"
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }

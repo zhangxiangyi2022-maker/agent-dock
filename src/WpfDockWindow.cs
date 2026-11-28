@@ -559,6 +559,49 @@ namespace AgentDock
                 _islandEnginesPanel.Children.Add(item);
             }
 
+            // Dynamic Island Proactive Handoff Alert Pill when any engine >= 85% and another is idle!
+            EngineTelemetry hotEng = null;
+            EngineTelemetry coolBest = null;
+            for (int i = 0; i < engines.Count; i++)
+            {
+                if (engines[i].available && engines[i].quotaPercent >= 85 && (hotEng == null || engines[i].quotaPercent > hotEng.quotaPercent))
+                {
+                    hotEng = engines[i];
+                }
+                if (engines[i].available && engines[i].quotaPercent < 70 && (coolBest == null || engines[i].quotaPercent < coolBest.quotaPercent))
+                {
+                    coolBest = engines[i];
+                }
+            }
+            if (hotEng != null && coolBest != null && hotEng.id != coolBest.id)
+            {
+                string bestTargetId = coolBest.id;
+                Border alertPill = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2.5, 7, 2.5),
+                    Margin = new Thickness(4, 0, 2, 0),
+                    Background = new SolidColorBrush(Color.FromArgb(62, 245, 158, 11)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(165, 253, 224, 71)),
+                    BorderThickness = new Thickness(0.8),
+                    Cursor = Cursors.Hand,
+                    ToolTip = string.Format("{0} 已达 {1}%，点击一键无损切换至 {2} 接力", hotEng.shortName, hotEng.quotaPercent, coolBest.shortName),
+                    Child = new TextBlock
+                    {
+                        Text = "⚡ 切" + coolBest.shortName,
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = new SolidColorBrush(Color.FromRgb(254, 240, 138))
+                    }
+                };
+                alertPill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+                {
+                    e.Handled = true;
+                    if (QuickLaunchTargetRequested != null) QuickLaunchTargetRequested(bestTargetId, CurrentSelectedSessionId);
+                };
+                _islandEnginesPanel.Children.Add(alertPill);
+            }
+
             // Expanded sheer divider rows (NO inner opaque card backgrounds!)
             _flyoutPanel.Children.Clear();
             _flyoutPanel.Children.Add(MakeHairline());

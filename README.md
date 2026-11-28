@@ -58,12 +58,11 @@
 
 ## 核心功能
 
-- **Desktop 桌面客户端优先 + 终端 CLI 双模接力**：自动扫描并识别本机已安装的 **Antigravity IDE、Claude Desktop、ChatGPT / Codex Desktop、Gemini Desktop、DeepSeek 桌面窗** 与对应 CLI。点击「唤起桌面端 ↗」即可一键复制脱敏接管包并直接拉起目标桌面 App（`Ctrl+V` 即可无缝续写）；同时保留终端文件引导自动注入。
-- **全量 Token 用量账单与 API 等值美金核算**：实时聚合本机跨引擎 **今日消耗 Token、历史累计总吞吐 (`All-Time Gross Tokens`)、近 7 日每日消耗趋势柱状图**，并按旗舰 API 定价自动折算等值美金账单与 Prompt Cache 缓存省钱金额。
-- **本机离线小模型智能浓缩 (`Ollama` + `DeepSeek` 兜底)**：长对话一键调用本机免费离线小模型（如 `qwen2.5:3b` / `deepseek-r1`）提炼为 4 段高密度架构师交接简报，零隐私外泄、零 Token 成本。
-- **全量工程现场热插拔接管（非残缺摘要）**：从本地会话 JSONL 与 Git 仓库实时编译完整 **《工程状态接管包》**——包含 **第 1 轮初始需求 + 历次关键转向指令脉络 + 本会话已触碰/修改的文件清单 + 未提交 `git diff` 代码片段 + 最近完整有效上下文**。
-- **原生 Win11 DWM 真透明模糊 + `cc-switch` 极简双栏**：主界面与顶部悬浮条直接透出并高斯模糊真实桌面壁纸，内置 **极透 / 冰晶 / 柔雾 / 实底** 四档通透度一键切换，单一职责绝不堆砌冗余卡片。
-- **默认本地隐私脱敏 & 零信任安全**：生成接管包前自动在本地打码 API Keys、GitHub Tokens、JWT、PEM 私钥、数据库连接串、邮箱与手机号；DeepSeek Key 采用 Windows `DPAPI` 本机加密存储。
+- **`/agentdock` 原生斜杠插件 + MCP 跨端直读（彻底告别手动 Ctrl+V）**：内置零依赖标准 `JSON-RPC 2.0 stdio MCP` 服务（`AgentDock.ps1 -Mcp`），一键部署到 **Antigravity、Claude Code、Codex、Gemini CLI**。切工具时只需在新对话敲一句 **`/agentdock 请接手 Claude 某个对话接着干`**，即可按当前仓库 `cwd` 严格隔离检索并拉取精准工程状态（初始目标、指令脉络、已改文件、Git Diff 与脱敏上下文）。
+- **桌面「灵动岛」主动限流预警 + Desktop 优先接手**：顶部悬浮胶囊实时监控 5 大工具 5h 限流窗口；任意引擎接近上限（`≥ 85%`）时自动亮出 **「⚡ 切空闲引擎」** 快捷胶囊，点一下即可带全量现场直达目标 **Desktop 桌面客户端**（Antigravity IDE / Claude Desktop / ChatGPT / Gemini / DeepSeek）。
+- **全量 5 工具真解析 + DeepSeek 独立剥离**：原生只读解析 Antigravity (`transcript.jsonl` 自动反推仓库目录)、Claude Code、Codex CLI 与 **Gemini CLI (`session-*.jsonl` + `.project_root`)**；将兼容套壳调用的 `deepseek-*` 用量从 Claude 官方 5h 账本中独立剥离。
+- **全量 Token 用量账单与本机 Ollama 离线浓缩**：聚合今日吞吐、历史共计总吞吐、7 日柱状图与 API 等值美金核算；长对话可一键调用本机免费离线 `Ollama` 小模型浓缩为 4 段高密度架构师交接简报。
+- **原生 Win11 DWM 真透明模糊 + `cc-switch` 极简双栏 + 零信任安全**：仅绑定 `127.0.0.1` 随机端口，接管包与 MCP 出站均经过本地私钥/邮箱/手机号正则脱敏，DeepSeek Key 走 Windows `DPAPI` 本机加密。
 
 ---
 

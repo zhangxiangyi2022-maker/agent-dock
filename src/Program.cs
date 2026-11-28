@@ -12,6 +12,7 @@ namespace AgentDock
         {
             bool selfTest = false;
             bool startMinimized = false;
+            bool runMcp = false;
             string renderDockPath = null;
             string renderFlyoutPath = null;
 
@@ -19,6 +20,7 @@ namespace AgentDock
             {
                 if (args[i] == "--self-test") selfTest = true;
                 else if (args[i] == "--minimized") startMinimized = true;
+                else if (args[i] == "--mcp") runMcp = true;
                 else if (args[i] == "--render-dock-preview" && i + 1 < args.Length)
                 {
                     renderDockPath = args[i + 1];
@@ -29,6 +31,11 @@ namespace AgentDock
                     renderFlyoutPath = args[i + 1];
                     i++;
                 }
+            }
+
+            if (runMcp)
+            {
+                return McpServer.Run();
             }
 
             if (selfTest)

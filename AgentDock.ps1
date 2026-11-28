@@ -2,6 +2,7 @@ param(
     [switch]$SelfTest,
     [switch]$Minimized,
     [switch]$Dock,
+    [switch]$Mcp,
     [string]$RenderDockPreview = "",
     [string]$RenderFlyoutPreview = ""
 )
@@ -34,6 +35,8 @@ $csNames = @(
     "src\CliResolver.cs",
     "src\TelemetryScanner.cs",
     "src\LocalSummarizer.cs",
+    "src\McpServer.cs",
+    "src\PluginInstaller.cs",
     "src\DwmGlassHelper.cs",
     "src\WpfDockWindow.cs",
     "src\WpfStudioWindow.cs",
@@ -54,6 +57,7 @@ $cliArgs = New-Object System.Collections.Generic.List[string]
 if ($SelfTest) { $cliArgs.Add("--self-test") }
 if ($Minimized) { $cliArgs.Add("--minimized") }
 if ($Dock) { $cliArgs.Add("--dock") }
+if ($Mcp) { $cliArgs.Add("--mcp") }
 if (-not [string]::IsNullOrEmpty($RenderDockPreview)) {
     $cliArgs.Add("--render-dock-preview")
     $cliArgs.Add($RenderDockPreview)
