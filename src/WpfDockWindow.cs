@@ -577,6 +577,42 @@ namespace AgentDock
             string activeSessId = activeSess != null ? activeSess.id : "";
 
             StackPanel foot = new StackPanel { Margin = new Thickness(14, 9, 14, 11) };
+
+            if (_snapshot != null && _snapshot.ledger != null)
+            {
+                UsageLedger lg = _snapshot.ledger;
+                Border ledgerRow = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(9, 5, 9, 5),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Background = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
+                    BorderThickness = new Thickness(0.8)
+                };
+                DockPanel lgDock = new DockPanel();
+                TextBlock costTb = new TextBlock
+                {
+                    Text = string.Format("折算 ${0:0.00} · 省 ${1:0.00}", lg.estimatedApiCostUsd, lg.estimatedCacheSavedUsd),
+                    FontFamily = MonoFont,
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(Color.FromRgb(110, 231, 183)),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                DockPanel.SetDock(costTb, Dock.Right);
+                lgDock.Children.Add(costTb);
+                lgDock.Children.Add(new TextBlock
+                {
+                    Text = string.Format("今日 {0} · 历史累计 {1} Token", FormatTokensShort(lg.todayGrossTokens), FormatTokensShort(lg.allTimeGrossTokens)),
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromArgb(235, 244, 244, 245)),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                ledgerRow.Child = lgDock;
+                foot.Children.Add(ledgerRow);
+            }
+
             DockPanel sRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
 
             Button hideBtn = MakeSheerPillButton(

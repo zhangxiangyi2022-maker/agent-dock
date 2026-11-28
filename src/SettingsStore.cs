@@ -92,6 +92,8 @@ namespace AgentDock
             copy.workspaceDir = src.workspaceDir;
             copy.uiSkin = src.uiSkin;
             copy.glassOpacity = src.glassOpacity;
+            copy.preferDesktopLaunch = src.preferDesktopLaunch;
+            copy.ollamaEndpoint = string.IsNullOrEmpty(src.ollamaEndpoint) ? "http://127.0.0.1:11434" : src.ollamaEndpoint;
             copy.deepseekModel = string.IsNullOrEmpty(src.deepseekModel) ? "deepseek-chat" : src.deepseekModel;
             // Never expose encrypted blob over HTTP JSON
             copy.deepseekKeyProtected = "";
@@ -121,6 +123,10 @@ namespace AgentDock
                 if (loaded.glassOpacity < 8 || loaded.glassOpacity > 98)
                 {
                     loaded.glassOpacity = defaults.glassOpacity;
+                }
+                if (string.IsNullOrEmpty(loaded.ollamaEndpoint))
+                {
+                    loaded.ollamaEndpoint = defaults.ollamaEndpoint;
                 }
                 if (loaded.deepseekModel != "deepseek-reasoner" && loaded.deepseekModel != "deepseek-chat")
                 {

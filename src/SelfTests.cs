@@ -46,14 +46,16 @@ namespace AgentDock
             Console.WriteLine("  [PASS] CliResolver & DPAPI DeepSeek dual-mode verified (agy={0}, claude={1}, codex={2}, gemini={3}, deepseek={4})",
                 agy.available, claude.available, codex.available, gemini.available, deepseek.available);
 
-            // 3. TelemetryScanner & Handoff brief test
+            // 3. TelemetryScanner, UsageLedger & Handoff brief test
             AppSettings settings = new AppSettings();
             DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(settings);
             Assert(snap.engines.Count == 5, "snapshot must return 5 engines including DeepSeek");
+            Assert(snap.ledger != null && snap.ledger.last7Days != null && snap.ledger.last7Days.Count == 7, "snapshot must include 7-day UsageLedger");
             RedactionResult brief = TelemetryScanner.BuildHandoffBriefWithDepth(snap, "", false, "Test goal Bearer secretToken1234567890", "deep");
             Assert(!brief.text.Contains("secretToken1234567890"), "handoff brief must redact bearer token");
             Assert(brief.text.Contains("全量工程状态接管包") && brief.charCount > 100, "handoff brief must compile full-state takeover header & metrics");
-            Console.WriteLine("  [PASS] TelemetryScanner collected {0} sessions and built redacted handoff brief", snap.sessions.Count);
+            Console.WriteLine("  [PASS] TelemetryScanner collected {0} sessions, ledger ({1} total tokens, ${2:0.00} USD), and built redacted brief",
+                snap.sessions.Count, snap.ledger.allTimeGrossTokens, snap.ledger.estimatedApiCostUsd);
 
             // 4. LocalWebServer HTTP auth + snapshot + preview integration test
             using (LocalWebServer srv = new LocalWebServer(settings, null, null, null))

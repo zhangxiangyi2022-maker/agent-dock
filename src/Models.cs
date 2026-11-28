@@ -10,6 +10,9 @@ namespace AgentDock
         public string name { get; set; }
         public string shortName { get; set; }
         public bool available { get; set; }
+        public bool cliAvailable { get; set; }
+        public bool desktopAvailable { get; set; }
+        public string desktopAppName { get; set; }
         public string resolvedPath { get; set; }
         public string version { get; set; }
         public bool isRunning { get; set; }
@@ -19,6 +22,9 @@ namespace AgentDock
         public long inputTokensToday { get; set; }
         public long outputTokensToday { get; set; }
         public long cachedTokensToday { get; set; }
+        public long allTimeNetTokens { get; set; }
+        public long allTimeCachedTokens { get; set; }
+        public int allTimeSessions { get; set; }
         public long tokens5h { get; set; }
         public long windowBudget5h { get; set; }
         public int quotaPercent { get; set; }
@@ -68,6 +74,8 @@ namespace AgentDock
         public string workspaceDir { get; set; }
         public string uiSkin { get; set; }
         public int glassOpacity { get; set; }
+        public bool preferDesktopLaunch { get; set; }
+        public string ollamaEndpoint { get; set; }
         public string deepseekModel { get; set; }
         public string deepseekKeyProtected { get; set; }
         public Dictionary<string, long> budgets5h { get; set; }
@@ -81,6 +89,8 @@ namespace AgentDock
             workspaceDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             uiSkin = "liquid";
             glassOpacity = 26;
+            preferDesktopLaunch = true;
+            ollamaEndpoint = "http://127.0.0.1:11434";
             deepseekModel = "deepseek-chat";
             deepseekKeyProtected = "";
             budgets5h = new Dictionary<string, long>();
@@ -89,6 +99,39 @@ namespace AgentDock
             budgets5h["codex"] = 1000000L;
             budgets5h["gemini"] = 1500000L;
             budgets5h["deepseek"] = 3000000L;
+        }
+    }
+
+    public class DailyUsageBucket
+    {
+        public string date { get; set; }
+        public string shortLabel { get; set; }
+        public long netTokens { get; set; }
+        public long cachedTokens { get; set; }
+    }
+
+    public class UsageLedger
+    {
+        public long todayNetTokens { get; set; }
+        public long todayInputTokens { get; set; }
+        public long todayOutputTokens { get; set; }
+        public long todayCachedTokens { get; set; }
+        public long todayGrossTokens { get; set; }
+        public int todaySessions { get; set; }
+        public long weekNetTokens { get; set; }
+        public long allTimeInputTokens { get; set; }
+        public long allTimeOutputTokens { get; set; }
+        public long allTimeNetTokens { get; set; }
+        public long allTimeCachedTokens { get; set; }
+        public long allTimeGrossTokens { get; set; }
+        public int allTimeSessions { get; set; }
+        public double estimatedApiCostUsd { get; set; }
+        public double estimatedCacheSavedUsd { get; set; }
+        public List<DailyUsageBucket> last7Days { get; set; }
+
+        public UsageLedger()
+        {
+            last7Days = new List<DailyUsageBucket>();
         }
     }
 
@@ -102,6 +145,7 @@ namespace AgentDock
         public bool desktopShortcutExists { get; set; }
         public bool deepseekKeyConfigured { get; set; }
         public string deepseekModeLabel { get; set; }
+        public UsageLedger ledger { get; set; }
         public List<EngineTelemetry> engines { get; set; }
         public List<SessionSummary> sessions { get; set; }
         public AppSettings settings { get; set; }
@@ -109,6 +153,7 @@ namespace AgentDock
         public DesktopSnapshot()
         {
             gitChangedFiles = new List<string>();
+            ledger = new UsageLedger();
             engines = new List<EngineTelemetry>();
             sessions = new List<SessionSummary>();
         }

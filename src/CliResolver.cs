@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -13,6 +14,10 @@ namespace AgentDock
         public string name { get; set; }
         public string shortName { get; set; }
         public bool available { get; set; }
+        public bool cliAvailable { get; set; }
+        public bool desktopAvailable { get; set; }
+        public string desktopAppName { get; set; }
+        public string desktopAppTarget { get; set; }
         public string executablePath { get; set; }
         public string scriptPath { get; set; }
         public string displayPath { get; set; }
@@ -24,6 +29,10 @@ namespace AgentDock
         private static readonly object VersionLock = new object();
         private static readonly Dictionary<string, string> VersionCache = new Dictionary<string, string>();
         private static readonly HashSet<string> VersionProbing = new HashSet<string>();
+
+        private static readonly object DesktopAppsLock = new object();
+        private static Dictionary<string, KeyValuePair<string, string>> DesktopAppsCache;
+        private static DateTime DesktopAppsCacheTime = DateTime.MinValue;
 
         private static string FindOnPath(string[] names)
         {
@@ -64,40 +73,132 @@ namespace AgentDock
             });
         }
 
+        // Discovers installed Windows Desktop AI GUI apps (Microsoft Store MSIX / Win32 Start Menu apps) via Shell.Application COM
+        private static Dictionary<string, KeyValuePair<string, string>> GetInstalledDesktopApps()
+        {
+            lock (DesktopAppsLock)
+            {
+                if (DesktopAppsCache != null && (DateTime.UtcNow - DesktopAppsCacheTime).TotalSeconds < 60)
+                {
+                    return DesktopAppsCache;
+                }
+            }
+
+            Dictionary<string, KeyValuePair<string, string>> map = new Dictionary<string, KeyValuePair<string, string>>();
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            // Direct Win32 path check for Antigravity IDE
+            string agyIdeExe = Path.Combine(localApp, "Programs", "Antigravity", "Antigravity.exe");
+            if (File.Exists(agyIdeExe))
+            {
+                map["agy"] = new KeyValuePair<string, string>("Antigravity IDE", "exe:" + agyIdeExe);
+            }
+
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType != null)
+                {
+                    object shell = Activator.CreateInstance(shellType);
+                    object folder = shellType.InvokeMember("NameSpace", BindingFlags.InvokeMethod, null, shell, new object[] { "shell:AppsFolder" });
+                    if (folder != null)
+                    {
+                        object items = folder.GetType().InvokeMember("Items", BindingFlags.InvokeMethod, null, folder, null);
+                        if (items != null)
+                        {
+                            int count = Convert.ToInt32(items.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, items, null));
+                            for (int i = 0; i < count; i++)
+                            {
+                                object item = items.GetType().InvokeMember("Item", BindingFlags.InvokeMethod, null, items, new object[] { i });
+                                if (item == null) continue;
+                                Type it = item.GetType();
+                                string name = Convert.ToString(it.InvokeMember("Name", BindingFlags.GetProperty, null, item, null) ?? "");
+                                string appId = Convert.ToString(it.InvokeMember("Path", BindingFlags.GetProperty, null, item, null) ?? "");
+                                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(appId)) continue;
+
+                                if (!map.ContainsKey("agy") && (name.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    map["agy"] = new KeyValuePair<string, string>(name, "appid:" + appId);
+                                }
+                                else if (!map.ContainsKey("claude") && name.Equals("Claude", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    map["claude"] = new KeyValuePair<string, string>("Claude Desktop", "appid:" + appId);
+                                }
+                                else if (!map.ContainsKey("codex") && (appId.IndexOf("OpenAI.Codex", StringComparison.OrdinalIgnoreCase) >= 0 || name.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) || name.Equals("Codex", StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    map["codex"] = new KeyValuePair<string, string>(name + " Desktop", "appid:" + appId);
+                                }
+                                else if (!map.ContainsKey("gemini") && name.Equals("Gemini", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    map["gemini"] = new KeyValuePair<string, string>("Gemini Desktop", "appid:" + appId);
+                                }
+                                else if (!map.ContainsKey("deepseek") && name.IndexOf("DeepSeek", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    map["deepseek"] = new KeyValuePair<string, string>(name, "appid:" + appId);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            lock (DesktopAppsLock)
+            {
+                DesktopAppsCache = map;
+                DesktopAppsCacheTime = DateTime.UtcNow;
+            }
+            return map;
+        }
+
         public static ResolvedEngineBinary ResolveEngine(string id)
         {
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            Dictionary<string, KeyValuePair<string, string>> desktopMap = GetInstalledDesktopApps();
+
             ResolvedEngineBinary res = new ResolvedEngineBinary();
             res.id = id;
 
+            KeyValuePair<string, string> deskInfo;
+            if (desktopMap.TryGetValue(id, out deskInfo))
+            {
+                res.desktopAvailable = true;
+                res.desktopAppName = deskInfo.Key;
+                res.desktopAppTarget = deskInfo.Value;
+            }
+
             if (id == "agy")
             {
-                res.name = "Antigravity (agy)";
+                res.name = "Antigravity";
                 res.shortName = "AGY";
                 string p = FirstExisting(new string[] {
                     Path.Combine(localApp, "agy", "bin", "agy.exe"),
                     FindOnPath(new string[] { "agy.exe" })
                 });
                 res.executablePath = p;
-                res.displayPath = p ?? "";
-                res.available = p != null;
+                res.cliAvailable = p != null;
+                res.displayPath = res.desktopAvailable ? res.desktopAppName : (p ?? "");
+                res.available = res.cliAvailable || res.desktopAvailable;
             }
             else if (id == "claude")
             {
-                res.name = "Claude Code";
+                res.name = "Claude";
                 res.shortName = "Claude";
                 string p = FirstExisting(new string[] {
                     Path.Combine(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"),
                     FindOnPath(new string[] { "claude.exe" })
                 });
                 res.executablePath = p;
-                res.displayPath = p ?? "";
-                res.available = p != null;
+                res.cliAvailable = p != null;
+                res.displayPath = res.desktopAvailable ? res.desktopAppName : (p ?? "");
+                res.available = res.cliAvailable || res.desktopAvailable;
             }
             else if (id == "codex")
             {
-                res.name = "Codex CLI";
+                res.name = "Codex / ChatGPT";
                 res.shortName = "Codex";
                 string node = ResolveNodeExe();
                 string js = FirstExisting(new string[] {
@@ -107,20 +208,20 @@ namespace AgentDock
                 {
                     res.executablePath = node;
                     res.scriptPath = js;
-                    res.displayPath = js;
-                    res.available = true;
+                    res.cliAvailable = true;
                 }
                 else
                 {
                     string exe = FindOnPath(new string[] { "codex.exe" });
                     res.executablePath = exe;
-                    res.displayPath = exe ?? "";
-                    res.available = exe != null;
+                    res.cliAvailable = exe != null;
                 }
+                res.displayPath = res.desktopAvailable ? res.desktopAppName : (res.scriptPath ?? res.executablePath ?? "");
+                res.available = res.cliAvailable || res.desktopAvailable;
             }
             else if (id == "gemini")
             {
-                res.name = "Gemini CLI";
+                res.name = "Gemini";
                 res.shortName = "Gemini";
                 string node = ResolveNodeExe();
                 string js = FirstExisting(new string[] {
@@ -130,36 +231,43 @@ namespace AgentDock
                 {
                     res.executablePath = node;
                     res.scriptPath = js;
-                    res.displayPath = js;
-                    res.available = true;
+                    res.cliAvailable = true;
                 }
                 else
                 {
                     string exe = FindOnPath(new string[] { "gemini.exe" });
                     res.executablePath = exe;
-                    res.displayPath = exe ?? "";
-                    res.available = exe != null;
+                    res.cliAvailable = exe != null;
                 }
+                res.displayPath = res.desktopAvailable ? res.desktopAppName : (res.scriptPath ?? res.executablePath ?? "");
+                res.available = res.cliAvailable || res.desktopAvailable;
             }
             else if (id == "deepseek")
             {
                 res.name = "DeepSeek";
                 res.shortName = "DeepSeek";
                 ResolvedEngineBinary claudeBin = ResolveEngine("claude");
-                res.executablePath = claudeBin.available ? claudeBin.executablePath : "https://chat.deepseek.com/";
-                res.displayPath = claudeBin.available ? "api.deepseek.com/anthropic (Claude Code)" : "https://chat.deepseek.com/";
+                res.executablePath = claudeBin.cliAvailable ? claudeBin.executablePath : "https://chat.deepseek.com/";
+                res.cliAvailable = claudeBin.cliAvailable;
+                if (!res.desktopAvailable)
+                {
+                    res.desktopAvailable = true;
+                    res.desktopAppName = "DeepSeek 桌面窗";
+                    res.desktopAppTarget = "webapp:https://chat.deepseek.com/";
+                }
+                res.displayPath = res.desktopAppName;
                 res.available = true;
-                res.version = claudeBin.available ? "Dual-Mode" : "Web";
+                res.version = res.desktopAvailable ? "Desktop+CLI" : "Web";
                 return res;
             }
 
-            if (res.available)
+            if (res.cliAvailable)
             {
                 res.version = GetCachedVersion(res);
             }
             else
             {
-                res.version = "";
+                res.version = res.desktopAvailable ? "Desktop" : "";
             }
             return res;
         }
@@ -182,9 +290,7 @@ namespace AgentDock
                     dir = Path.GetDirectoryName(dir);
                 }
             }
-            catch
-            {
-            }
+            catch { }
             return null;
         }
 
@@ -195,7 +301,6 @@ namespace AgentDock
                 string cached;
                 if (VersionCache.TryGetValue(bin.id, out cached)) return cached;
 
-                // Fast path (<1ms): read package.json version directly for npm-based CLIs (codex, gemini)
                 string pkgVer = TryReadNpmPackageVersion(bin.scriptPath);
                 if (!string.IsNullOrEmpty(pkgVer))
                 {
@@ -203,7 +308,6 @@ namespace AgentDock
                     return pkgVer;
                 }
 
-                // Non-blocking background version probe so startup/UI never stalls 8-10s
                 if (!VersionProbing.Contains(bin.id))
                 {
                     VersionProbing.Add(bin.id);
@@ -232,10 +336,7 @@ namespace AgentDock
                                 }
                             }
                         }
-                        catch
-                        {
-                            ver = "";
-                        }
+                        catch { ver = ""; }
                         lock (VersionLock)
                         {
                             VersionCache[bin.id] = ver;
@@ -253,24 +354,22 @@ namespace AgentDock
             {
                 if (id == "agy")
                 {
-                    return Process.GetProcessesByName("agy").Length > 0;
+                    return Process.GetProcessesByName("Antigravity").Length > 0 || Process.GetProcessesByName("agy").Length > 0;
                 }
                 if (id == "claude")
                 {
-                    return Process.GetProcessesByName("claude").Length > 0;
+                    return Process.GetProcessesByName("claude").Length > 0 || Process.GetProcessesByName("Claude").Length > 0;
                 }
                 if (id == "codex")
                 {
-                    return Process.GetProcessesByName("codex").Length > 0;
+                    return Process.GetProcessesByName("codex").Length > 0 || Process.GetProcessesByName("Codex").Length > 0 || Process.GetProcessesByName("ChatGPT").Length > 0;
                 }
                 if (id == "gemini")
                 {
                     return Process.GetProcessesByName("gemini").Length > 0;
                 }
             }
-            catch
-            {
-            }
+            catch { }
             return false;
         }
 
@@ -278,11 +377,6 @@ namespace AgentDock
         {
             if (arg == null) return "\"\"";
             return "\"" + arg.Replace("\"", "\\\"") + "\"";
-        }
-
-        public static bool LaunchInteractiveHandoff(string engineId, string workspaceDir, string handoffPrompt, out string message)
-        {
-            return LaunchInteractiveHandoffWithSettings(engineId, workspaceDir, handoffPrompt, SettingsStore.Load(), out message);
         }
 
         private static void CopyToClipboardSta(string text)
@@ -309,33 +403,102 @@ namespace AgentDock
             catch { }
         }
 
+        // Launches or focuses the native Windows Desktop App (Antigravity IDE, Claude Desktop, ChatGPT/Codex Desktop, Gemini Desktop, DeepSeek App)!
+        public static bool LaunchDesktopAppHandoff(string engineId, string workspaceDir, string handoffPrompt, AppSettings settings, out string message)
+        {
+            CopyToClipboardSta(handoffPrompt ?? "");
+            ResolvedEngineBinary bin = ResolveEngine(engineId);
+            string safeCwd = (!string.IsNullOrEmpty(workspaceDir) && Directory.Exists(workspaceDir))
+                ? workspaceDir
+                : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            if (bin.desktopAvailable && !string.IsNullOrEmpty(bin.desktopAppTarget))
+            {
+                try
+                {
+                    if (bin.desktopAppTarget.StartsWith("exe:"))
+                    {
+                        string exe = bin.desktopAppTarget.Substring(4);
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = exe;
+                        if (engineId == "agy") psi.Arguments = QuoteArg(safeCwd);
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        message = "已复制全量接管包并唤起 " + bin.desktopAppName + "（直接 Ctrl+V 粘贴回车即可无缝接手！）";
+                        return true;
+                    }
+                    if (bin.desktopAppTarget.StartsWith("appid:"))
+                    {
+                        string appId = bin.desktopAppTarget.Substring(6);
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = "explorer.exe";
+                        psi.Arguments = "shell:AppsFolder\\" + appId;
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        message = "已复制全量接管包并唤起 " + bin.desktopAppName + "（直接 Ctrl+V 粘贴回车即可无缝接手！）";
+                        return true;
+                    }
+                    if (bin.desktopAppTarget.StartsWith("webapp:"))
+                    {
+                        string url = bin.desktopAppTarget.Substring(7);
+                        string browser = ExtractEdgeOrChromePath();
+                        if (!string.IsNullOrEmpty(browser))
+                        {
+                            string prof = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDock", "deepseek-app");
+                            if (!Directory.Exists(prof)) Directory.CreateDirectory(prof);
+                            ProcessStartInfo psi = new ProcessStartInfo();
+                            psi.FileName = browser;
+                            psi.Arguments = "--user-data-dir=" + QuoteArg(prof) + " --window-size=1100,780 --app=" + QuoteArg(url);
+                            psi.UseShellExecute = false;
+                            Process.Start(psi);
+                        }
+                        else
+                        {
+                            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        }
+                        message = "已复制全量接管包并打开 DeepSeek 独立桌面窗（Ctrl+V 粘贴即可接着聊！）";
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Fall through to CLI or web fallback
+                }
+            }
+
+            return LaunchCliHandoffWithSettings(engineId, workspaceDir, handoffPrompt, settings, out message);
+        }
+
+        public static bool LaunchInteractiveHandoff(string engineId, string workspaceDir, string handoffPrompt, out string message)
+        {
+            AppSettings s = SettingsStore.Load();
+            return LaunchInteractiveHandoffWithSettings(engineId, workspaceDir, handoffPrompt, s, out message);
+        }
+
         public static bool LaunchInteractiveHandoffWithSettings(string engineId, string workspaceDir, string handoffPrompt, AppSettings settings, out string message)
         {
-            AppSettings effSettings = settings ?? SettingsStore.Load();
+            AppSettings eff = settings ?? SettingsStore.Load();
+            if (eff.preferDesktopLaunch)
+            {
+                return LaunchDesktopAppHandoff(engineId, workspaceDir, handoffPrompt, eff, out message);
+            }
+            return LaunchCliHandoffWithSettings(engineId, workspaceDir, handoffPrompt, eff, out message);
+        }
 
-            // DeepSeek Dual-Mode Handoff:
-            // 1) If API Key configured + Claude Code CLI installed -> spawn isolated DeepSeek-backed Claude Code terminal (no plaintext key on disk!)
-            // 2) Otherwise -> copy redacted brief to clipboard + open chat.deepseek.com immediately!
+        public static bool LaunchCliHandoffWithSettings(string engineId, string workspaceDir, string handoffPrompt, AppSettings settings, out string message)
+        {
+            AppSettings effSettings = settings ?? SettingsStore.Load();
+            CopyToClipboardSta(handoffPrompt ?? "");
+
             if (engineId == "deepseek")
             {
-                CopyToClipboardSta(handoffPrompt ?? "");
                 string modeDesc;
                 string dsKey = SettingsStore.GetEffectiveDeepSeekKey(effSettings, out modeDesc);
                 ResolvedEngineBinary claudeBin = ResolveEngine("claude");
 
-                if (string.IsNullOrEmpty(dsKey) || !claudeBin.available)
+                if (string.IsNullOrEmpty(dsKey) || !claudeBin.cliAvailable)
                 {
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo("https://chat.deepseek.com/") { UseShellExecute = true });
-                        message = "已复制脱敏简报并打开 chat.deepseek.com（Ctrl+V 粘贴即可接着聊；在设置填入 API Key 可直接拉起终端）";
-                        return true;
-                    }
-                    catch (Exception ex)
-                    {
-                        message = "已复制简报，打开浏览器失败: " + ex.Message;
-                        return false;
-                    }
+                    return LaunchDesktopAppHandoff("deepseek", workspaceDir, handoffPrompt, effSettings, out message);
                 }
 
                 string dsSafeCwd = (!string.IsNullOrEmpty(workspaceDir) && Directory.Exists(workspaceDir))
@@ -349,7 +512,6 @@ namespace AgentDock
                 string dsRunnerPs1 = Path.Combine(dsTempDir, "launch-ds-" + dsSuffix + ".ps1");
                 File.WriteAllText(dsPromptFile, handoffPrompt ?? "", new UTF8Encoding(false));
 
-                // Encrypt key with CurrentUser DPAPI so even the temp .ps1 launcher never contains a plaintext API key
                 byte[] entropy = Encoding.UTF8.GetBytes("AgentDock.DeepSeek.V1");
                 string runtimeProtectedB64 = Convert.ToBase64String(
                     System.Security.Cryptography.ProtectedData.Protect(
@@ -401,7 +563,7 @@ namespace AgentDock
                     }
                     dsPsi.UseShellExecute = true;
                     Process.Start(dsPsi);
-                    message = "已用 DeepSeek (" + dsModel + ") 拉起 Claude Code 终端并注入上下文";
+                    message = "已用 DeepSeek (" + dsModel + ") 拉起 Claude Code 终端并注入全量接管包";
                     return true;
                 }
                 catch (Exception ex)
@@ -412,10 +574,9 @@ namespace AgentDock
             }
 
             ResolvedEngineBinary bin = ResolveEngine(engineId);
-            if (!bin.available)
+            if (!bin.cliAvailable)
             {
-                message = "未检测到该工具的本地 CLI 可执行文件: " + engineId;
-                return false;
+                return LaunchDesktopAppHandoff(engineId, workspaceDir, handoffPrompt, effSettings, out message);
             }
 
             string safeCwd = (!string.IsNullOrEmpty(workspaceDir) && Directory.Exists(workspaceDir))
@@ -430,9 +591,7 @@ namespace AgentDock
             string runnerPs1 = Path.Combine(tempDir, "launch-" + idSuffix + ".ps1");
 
             File.WriteAllText(promptFile, handoffPrompt ?? "", new UTF8Encoding(false));
-            CopyToClipboardSta(handoffPrompt ?? "");
 
-            // Use file-pointer bootstrap so 20KB-50KB full takeover packs never hit Win32 8191/32767 CLI arg limits!
             string bootInstruction = "请立即读取本地接管简报文件 \"" + promptFile + "\" 的完整内容（内含前序 AI 会话的初始目标、关键决策脉络、已修改文件清单、Git Diff 与最近完整对话）。读完后无需寒暄或重复询问背景，先快速核对工作区对应代码文件，直接无缝接手继续完成任务！";
 
             StringBuilder ps = new StringBuilder();
@@ -482,7 +641,7 @@ namespace AgentDock
                 }
                 psi.UseShellExecute = true;
                 Process.Start(psi);
-                message = "已在终端启动 " + bin.name + " 并自动注入交接上下文";
+                message = "已在终端启动 " + bin.name + " 并自动注入全量工程接管包";
                 return true;
             }
             catch (Exception ex)
@@ -537,9 +696,7 @@ namespace AgentDock
                     }
                 }
             }
-            catch
-            {
-            }
+            catch { }
         }
 
         public static string ReadGitDiffExcerpt(string workspaceDir, int maxChars)
@@ -573,10 +730,7 @@ namespace AgentDock
                     return clean;
                 }
             }
-            catch
-            {
-                return "";
-            }
+            catch { return ""; }
         }
 
         public static string ExtractEdgeOrChromePath()

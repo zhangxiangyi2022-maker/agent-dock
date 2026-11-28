@@ -33,6 +33,7 @@ $csNames = @(
     "src\ShortcutHelper.cs",
     "src\CliResolver.cs",
     "src\TelemetryScanner.cs",
+    "src\LocalSummarizer.cs",
     "src\DwmGlassHelper.cs",
     "src\WpfDockWindow.cs",
     "src\WpfStudioWindow.cs",

@@ -46,6 +46,7 @@ const ICONS = {
   sun: ['M8 3.2V1.5M8 14.5v-1.7M3.2 8H1.5M14.5 8h-1.7M4.6 4.6L3.4 3.4M12.6 12.6l-1.2-1.2M11.4 4.6l1.2-1.2M3.4 12.6l1.2-1.2', 'M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z'],
   moon: ['M12.5 9.8A5 5 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3z'],
   sparkle: ['M8 2l1.4 4.1L13.5 7.5 9.4 8.9 8 13 6.6 8.9 2.5 7.5 6.6 6.1 8 2z'],
+  desktop: ['M2.5 3.5h11v7h-11z', 'M6 13h4M8 10.5V13'],
 };
 
 const state = {
@@ -60,6 +61,9 @@ const state = {
   handoffDepth: 'standard',
   userGoal: '',
   briefText: '',
+  distilledSessionId: '',
+  distilledText: '',
+  summarizing: false,
   redactionCount: 0,
   charCount: 0,
   milestoneCount: 0,
@@ -171,6 +175,7 @@ async function api(path, options = {}) {
 
 function fmtTokens(n) {
   if (!n || n <= 0) return '0';
+  if (n >= 1000000000) return `${(n / 1000000000).toFixed(2)}B`;
   if (n >= 1000000) return `${(n / 1000000).toFixed(2)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
   return String(n);
@@ -309,8 +314,8 @@ function renderSidebar(snap) {
           render();
         },
       },
-      el('span', { className: 'sb-item-left' }, icon('gauge', 14), el('span', { text: '引擎与容量' })),
-      el('span', { className: 'sb-count', text: `${engines.filter((e) => e.isRunning).length}/${engines.length}` })
+      el('span', { className: 'sb-item-left' }, icon('gauge', 14), el('span', { text: '用量与账单' })),
+      el('span', { className: 'sb-count mono', text: snap.ledger && snap.ledger.allTimeGrossTokens > 0 ? fmtTokens(snap.ledger.allTimeGrossTokens) : `${engines.filter((e) => e.isRunning).length}/${engines.length}` })
     ),
     el(
       'button',
@@ -397,12 +402,15 @@ function renderTopbar(snap) {
 
   const titles = {
     handoff: '跨端无损接力',
-    engines: '引擎与 5h 容量监控',
+    engines: 'Token 用量账单与 5h 监控',
     settings: '偏好设置',
   };
+  const ledger = snap.ledger || {};
   const hint = highLoad > 0 && best
     ? `${highLoad} 个引擎接近 5h 上限 · 推荐切流至 ${best.name} (${best.quotaPercent}%)`
-    : `${engines.filter((e) => e.isRunning).length} 个引擎运行中`;
+    : ledger.allTimeGrossTokens > 0
+      ? `今日 ${fmtTokens(ledger.todayGrossTokens)} · 历史累计 ${fmtTokens(ledger.allTimeGrossTokens)} Token`
+      : `${engines.filter((e) => e.isRunning).length} 个引擎运行中`;
 
   const isLiquid = state.skin === 'liquid';
 
@@ -582,10 +590,13 @@ function renderHandoffView(snap) {
 
   const targetObj = engines.find((e) => e.id === state.targetEngine);
   const targetLabel = targetObj ? targetObj.shortName : state.targetEngine.toUpperCase();
+  const curId = currentSession ? currentSession.id : '';
+  const hasDistilled = Boolean(state.distilledText && state.distilledSessionId === curId);
+  const activeBrief = hasDistilled ? state.distilledText : state.briefText;
 
   const gitLabel = snap.gitBranch
-    ? `附带 Git 变更 (${snap.gitBranch} · ${snap.gitChangedFiles.length})`
-    : '附带工作区 Git 变更';
+    ? `附带 Git (${snap.gitChangedFiles.length})`
+    : '附带 Git';
 
   const rightCol = el(
     'div',
@@ -605,10 +616,57 @@ function renderHandoffView(snap) {
         })
       ),
       el(
-        'span',
-        { className: 'shield-pill' },
-        icon('shield', 12),
-        `脉络 ${state.milestoneCount} · 文件 ${state.touchedFileCount} · ${(state.charCount / 1000).toFixed(1)}K 字 · 脱敏 ${state.redactionCount}`
+        'div',
+        { style: 'display:flex;align-items:center;gap:6px;flex-shrink:0;' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `btn${hasDistilled ? ' skin-active' : ''}`,
+            style: 'height:26px;padding:0 9px;font-size:11.5px;',
+            disabled: state.summarizing,
+            title: '优先调用本机离线小模型 (Ollama) 提炼全量对话脉络，未安装时自动回退至 DeepSeek API',
+            onClick: async () => {
+              if (hasDistilled) {
+                state.distilledText = '';
+                state.distilledSessionId = '';
+                render();
+                showToast('已恢复原始全量工程接管包');
+                return;
+              }
+              state.summarizing = true;
+              render();
+              showToast('正在调用本机小模型 / DeepSeek 智能浓缩上下文...');
+              try {
+                const r = await api('/api/handoff/summarize', {
+                  method: 'POST',
+                  body: JSON.stringify({ text: state.briefText }),
+                });
+                if (r.ok && r.text) {
+                  state.distilledSessionId = curId;
+                  state.distilledText = r.text;
+                  state.showRawMarkdown = true;
+                }
+                showToast(r.message || '已完成浓缩');
+              } catch (err) {
+                showToast(`浓缩失败: ${err.message}`);
+              } finally {
+                state.summarizing = false;
+                render();
+              }
+            },
+          },
+          icon('sparkle', 11.5),
+          state.summarizing ? '浓缩中...' : hasDistilled ? '还原全量包' : 'AI 浓缩'
+        ),
+        el(
+          'span',
+          { className: 'shield-pill' },
+          icon('shield', 12),
+          hasDistilled
+            ? `AI 浓缩 · ${(activeBrief.length / 1000).toFixed(1)}K 字`
+            : `脉络 ${state.milestoneCount} · 文件 ${state.touchedFileCount} · ${(state.charCount / 1000).toFixed(1)}K 字`
+        )
       )
     ),
     transcript,
@@ -618,9 +676,10 @@ function renderHandoffView(snap) {
           { className: 'raw-editor-wrap' },
           el('textarea', {
             className: 'raw-textarea mono',
-            value: state.briefText,
+            value: activeBrief,
             onInput: (ev) => {
-              state.briefText = ev.target.value;
+              if (hasDistilled) state.distilledText = ev.target.value;
+              else state.briefText = ev.target.value;
             },
           })
         )
@@ -634,6 +693,7 @@ function renderHandoffView(snap) {
         placeholder: '补充给下一个 AI 工具的接力指令（选填，回车或失焦自动更新简报）...',
         onInput: (ev) => {
           state.userGoal = ev.target.value;
+          state.distilledText = '';
         },
         onChange: () => void refreshHandoffPreview().then(render),
       }),
@@ -645,6 +705,7 @@ function renderHandoffView(snap) {
           { className: 'dock-left-opts' },
           renderSwitch(state.includeGit, gitLabel, 'handoff-git-switch', async (nextVal) => {
             state.includeGit = nextVal;
+            state.distilledText = '';
             await refreshHandoffPreview();
             render();
           }),
@@ -657,6 +718,7 @@ function renderHandoffView(snap) {
               text: '标准接管',
               onClick: async () => {
                 state.handoffDepth = 'standard';
+                state.distilledText = '';
                 await refreshHandoffPreview();
                 render();
               },
@@ -667,6 +729,7 @@ function renderHandoffView(snap) {
               text: '全量深潜',
               onClick: async () => {
                 state.handoffDepth = 'deep';
+                state.distilledText = '';
                 await refreshHandoffPreview();
                 render();
               },
@@ -676,7 +739,7 @@ function renderHandoffView(snap) {
             type: 'button',
             className: 'btn',
             style: 'height:26px;padding:0 9px;font-size:11.5px;',
-            text: state.showRawMarkdown ? '收起接管单' : '预览全量接管单',
+            text: state.showRawMarkdown ? '收起接管单' : '预览接管单',
             onClick: () => {
               state.showRawMarkdown = !state.showRawMarkdown;
               render();
@@ -700,13 +763,34 @@ function renderHandoffView(snap) {
               onClick: async () => {
                 const res = await api('/api/handoff/send', {
                   method: 'POST',
-                  body: JSON.stringify({ action: 'copy', targetEngine: state.targetEngine, text: state.briefText }),
+                  body: JSON.stringify({ action: 'copy', targetEngine: state.targetEngine, text: activeBrief }),
                 });
-                showToast(res.message || '已复制脱敏简报');
+                showToast(res.message || '已复制脱敏接管包');
               },
             },
             icon('copy', 12),
-            '复制简报'
+            '复制'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn',
+              glass: true,
+              press: 'pill',
+              magnetic: 0.16,
+              physKey: 'btn-launch-cli',
+              title: '拉起目标命令行终端并自动注入接管包',
+              onClick: async () => {
+                const res = await api('/api/handoff/send', {
+                  method: 'POST',
+                  body: JSON.stringify({ action: 'launch', launchMode: 'cli', targetEngine: state.targetEngine, text: activeBrief }),
+                });
+                showToast(res.message || '已在终端拉起目标引擎');
+              },
+            },
+            icon('terminal', 12),
+            '终端 CLI'
           ),
           el(
             'button',
@@ -716,17 +800,18 @@ function renderHandoffView(snap) {
               glass: true,
               press: 'pill',
               magnetic: 0.18,
-              physKey: 'btn-launch-cli',
+              physKey: 'btn-launch-desktop',
+              title: '复制接管包并直接打开目标 Desktop 桌面客户端（Ctrl+V 粘贴无缝接手）',
               onClick: async () => {
                 const res = await api('/api/handoff/send', {
                   method: 'POST',
-                  body: JSON.stringify({ action: 'launch', targetEngine: state.targetEngine, text: state.briefText }),
+                  body: JSON.stringify({ action: 'launch', launchMode: 'desktop', targetEngine: state.targetEngine, text: activeBrief }),
                 });
-                showToast(res.message || '已在终端拉起目标引擎');
+                showToast(res.message || `已唤起 ${targetLabel} 桌面端`);
               },
             },
-            icon('terminal', 12.5),
-            `注入 ${targetLabel} 终端`
+            icon('desktop', 12.5),
+            `唤起 ${targetLabel} 桌面端`
           )
         )
       )
@@ -738,19 +823,74 @@ function renderHandoffView(snap) {
 
 function renderEnginesView(snap) {
   const engines = snap.engines || [];
+  const ledger = snap.ledger || {};
   const runningCount = engines.filter((e) => e.isRunning).length;
   const total5h = engines.reduce((s, e) => s + (e.tokens5h || 0), 0);
-  const totalNet = engines.reduce((s, e) => s + e.inputTokensToday + e.outputTokensToday, 0);
-  const totalCache = engines.reduce((s, e) => s + e.cachedTokensToday, 0);
 
   const kpi = el(
     'div',
     { className: 'kpi-strip', glass: true, physKey: 'engines-kpi' },
-    el('div', { className: 'kpi-cell' }, el('div', { className: 'kpi-label', text: '运行中引擎' }), el('div', { className: 'kpi-val', text: `${runningCount} / ${engines.length}` })),
-    el('div', { className: 'kpi-cell' }, el('div', { className: 'kpi-label', text: '近 5h 窗口消耗' }), el('div', { className: 'kpi-val', text: fmtTokens(total5h) })),
-    el('div', { className: 'kpi-cell' }, el('div', { className: 'kpi-label', text: '今日净消耗 Token' }), el('div', { className: 'kpi-val', text: fmtTokens(totalNet) })),
-    el('div', { className: 'kpi-cell' }, el('div', { className: 'kpi-label', text: '今日缓存命中省流' }), el('div', { className: 'kpi-val', text: fmtTokens(totalCache) }))
+    el(
+      'div',
+      { className: 'kpi-cell' },
+      el('div', { className: 'kpi-label', text: '今日消耗总吞吐' }),
+      el('div', { className: 'kpi-val', text: fmtTokens(ledger.todayGrossTokens || 0) }),
+      el('div', { className: 'kpi-sub', text: `净消耗 ${fmtTokens(ledger.todayNetTokens || 0)} · 今日 ${ledger.todaySessions || 0} 场会话` })
+    ),
+    el(
+      'div',
+      { className: 'kpi-cell' },
+      el('div', { className: 'kpi-label', text: '历史共计总吞吐' }),
+      el('div', { className: 'kpi-val', text: fmtTokens(ledger.allTimeGrossTokens || 0) }),
+      el('div', { className: 'kpi-sub', text: `净消耗 ${fmtTokens(ledger.allTimeNetTokens || 0)} · 累计 ${ledger.allTimeSessions || 0} 场会话` })
+    ),
+    el(
+      'div',
+      { className: 'kpi-cell' },
+      el('div', { className: 'kpi-label', text: '折算 API 等值账单' }),
+      el('div', { className: 'kpi-val', text: `$${Number(ledger.estimatedApiCostUsd || 0).toFixed(2)}` }),
+      el('div', { className: 'kpi-sub', text: `缓存命中已省 $${Number(ledger.estimatedCacheSavedUsd || 0).toFixed(2)}` })
+    ),
+    el(
+      'div',
+      { className: 'kpi-cell' },
+      el('div', { className: 'kpi-label', text: '近 5h 窗口消耗' }),
+      el('div', { className: 'kpi-val', text: fmtTokens(total5h) }),
+      el('div', { className: 'kpi-sub', text: `${runningCount} / ${engines.length} 个引擎运行中` })
+    )
   );
+
+  const days = Array.isArray(ledger.last7Days) ? ledger.last7Days : [];
+  let trendPanel = null;
+  if (days.length > 0) {
+    const maxDay = Math.max(1, ...days.map((d) => (d.netTokens || 0) + (d.cachedTokens || 0)));
+    const barCols = el('div', { className: 'trend-bars' });
+    days.forEach((d, idx) => {
+      const tot = (d.netTokens || 0) + (d.cachedTokens || 0);
+      const h = tot <= 0 ? 3 : Math.max(6, Math.round(44 * (tot / maxDay)));
+      const isToday = idx === days.length - 1;
+      barCols.appendChild(
+        el(
+          'div',
+          { className: 'trend-col' },
+          el('span', { className: 'mono', style: 'font-size:10.5px;color:var(--muted);', text: tot > 0 ? fmtTokens(tot) : '-' }),
+          el('div', { className: `trend-bar${isToday ? ' today' : ''}`, style: `height:${h}px;` }),
+          el('span', { className: 'mono', style: 'font-size:10.5px;color:var(--muted);', text: isToday ? '今日' : (d.shortLabel || d.date) })
+        )
+      );
+    });
+    trendPanel = el(
+      'div',
+      { className: 'trend-panel', glass: true, physKey: 'engines-trend' },
+      el(
+        'div',
+        { className: 'trend-head' },
+        el('span', { text: '近 7 日每日 Token 消耗趋势 (净消耗 + 缓存命中)' }),
+        el('span', { className: 'mono', style: 'color:var(--muted);font-weight:500;', text: `近 7 日净消耗: ${fmtTokens(ledger.weekNetTokens || 0)}` })
+      ),
+      barCols
+    );
+  }
 
   const list = el('div', { className: 'list-panel', glass: true, physKey: 'engines-list-panel' });
   for (const eng of engines) {
@@ -772,6 +912,8 @@ function renderEnginesView(snap) {
       );
     }
 
+    const engAllTimeGross = (eng.allTimeNetTokens || 0) + (eng.allTimeCachedTokens || 0);
+
     list.appendChild(
       el(
         'div',
@@ -784,9 +926,10 @@ function renderEnginesView(snap) {
             { className: 'er-info-top' },
             el('span', { className: `status-dot${!eng.available ? '' : isWarn ? ' warn' : eng.isRunning ? ' on' : ''}` }),
             el('span', { text: eng.name }),
+            eng.desktopAvailable ? el('span', { className: 'er-badge live', text: 'Desktop' }) : null,
             el('span', { className: `er-badge${eng.isRunning ? ' live' : ''}`, text: !eng.available ? '未安装' : eng.isRunning ? '活跃' : '待命' })
           ),
-          el('div', { className: 'er-sub mono', text: !eng.available ? '未检测到本地可执行文件' : `${eng.activeModel || 'cli'}${eng.version ? ` · v${eng.version}` : ''}` })
+          el('div', { className: 'er-sub mono', text: !eng.available ? '未检测到本地客户端' : `${eng.activeModel || eng.desktopAppName || 'ready'}${eng.version ? ` · ${eng.version}` : ''}` })
         ),
         el(
           'div',
@@ -794,14 +937,14 @@ function renderEnginesView(snap) {
           el(
             'div',
             { className: 'er-meter-head' },
-            el('span', { text: `${fmtTokens(eng.tokens5h)} / ${fmtTokens(eng.windowBudget5h)}` }),
+            el('span', { text: `5h 窗口: ${fmtTokens(eng.tokens5h)} / ${fmtTokens(eng.windowBudget5h)}` }),
             el('span', { className: 'er-pct', text: `${pct}%` })
           ),
           el('div', { className: 'er-track' }, pct > 0 ? el('div', { className: `er-fill${isWarn ? ' warn' : ''}`, style: `width:${pct}%;` }) : null),
           el(
             'div',
             { className: 'er-meter-foot' },
-            el('span', { text: `今日 ${eng.sessionsToday} 会话 · 缓存省流 ${fmtTokens(eng.cachedTokensToday)}` }),
+            el('span', { text: `今日 ${eng.sessionsToday} 会话 · 历史累计 ${fmtTokens(engAllTimeGross)} (${eng.allTimeSessions || 0} 场)` }),
             el('span', { text: eng.resetText || '5h 窗口满血空闲' })
           )
         ),
@@ -824,7 +967,7 @@ function renderEnginesView(snap) {
     );
   }
 
-  return el('div', { className: 'page-body' }, kpi, list);
+  return el('div', { className: 'page-body' }, kpi, trendPanel, list);
 }
 
 function renderSettingsView(snap) {
@@ -877,9 +1020,38 @@ function renderSettingsView(snap) {
     })
   );
 
+  const ollamaInput = el('input', {
+    className: 'clean-input mono',
+    style: 'width:220px;',
+    value: settings.ollamaEndpoint || 'http://127.0.0.1:11434',
+    placeholder: 'http://127.0.0.1:11434',
+  });
+
   const panel = el(
     'div',
     { className: 'list-panel', glass: true, physKey: 'settings-panel' },
+    el(
+      'div',
+      { className: 'setting-row' },
+      el('div', null, el('div', { className: 'set-title', text: '默认一键接手方式' }), el('div', { className: 'set-desc', text: '优先直接唤起 Desktop 桌面客户端 (Antigravity / Claude / ChatGPT / Gemini / DeepSeek 桌面端)' })),
+      renderSwitch(settings.preferDesktopLaunch !== false, '', 'set-pref-desk', (v) => void updateSettings({ preferDesktopLaunch: v }))
+    ),
+    el(
+      'div',
+      { className: 'setting-row' },
+      el('div', null, el('div', { className: 'set-title', text: '本机离线小模型浓缩 (Ollama)' }), el('div', { className: 'set-desc', text: '点击「AI 浓缩」时优先免费调用本机 Ollama 模型提炼完整会话脉络' })),
+      el(
+        'div',
+        { style: 'display:flex;gap:8px;align-items:center;' },
+        ollamaInput,
+        el('button', {
+          type: 'button',
+          className: 'btn primary',
+          text: '保存',
+          onClick: () => void updateSettings({ ollamaEndpoint: ollamaInput.value }).then(() => showToast('Ollama 接口地址已保存')),
+        })
+      )
+    ),
     el(
       'div',
       { className: 'setting-row' },

@@ -207,6 +207,7 @@ namespace AgentDock
                 string raw = sr.ReadToEnd();
                 if (string.IsNullOrWhiteSpace(raw)) return new Dictionary<string, object>();
                 JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = int.MaxValue;
                 return js.Deserialize<Dictionary<string, object>>(raw) ?? new Dictionary<string, object>();
             }
         }
@@ -360,6 +361,7 @@ namespace AgentDock
                         Dictionary<string, object> body = ReadJsonBody(req);
                         string action = DictStr(body, "action", "copy");
                         string targetEngine = DictStr(body, "targetEngine", "agy");
+                        string launchMode = DictStr(body, "launchMode", "");
                         string text = DictStr(body, "text", "");
                         RedactionResult redacted = Redactor.Redact(text);
 
@@ -378,10 +380,33 @@ namespace AgentDock
                         if (action == "launch")
                         {
                             string msg;
-                            bool ok = CliResolver.LaunchInteractiveHandoffWithSettings(targetEngine, _settings.workspaceDir, redacted.text, _settings, out msg);
+                            bool ok;
+                            if (launchMode == "desktop")
+                            {
+                                ok = CliResolver.LaunchDesktopAppHandoff(targetEngine, _settings.workspaceDir, redacted.text, _settings, out msg);
+                            }
+                            else if (launchMode == "cli")
+                            {
+                                ok = CliResolver.LaunchCliHandoffWithSettings(targetEngine, _settings.workspaceDir, redacted.text, _settings, out msg);
+                            }
+                            else
+                            {
+                                ok = CliResolver.LaunchInteractiveHandoffWithSettings(targetEngine, _settings.workspaceDir, redacted.text, _settings, out msg);
+                            }
                             WriteJson(res, ok ? 200 : 400, new { ok = ok, message = msg });
                             return;
                         }
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/handoff/summarize")
+                    {
+                        Dictionary<string, object> body = ReadJsonBody(req);
+                        string text = DictStr(body, "text", "");
+                        string distilled;
+                        string statusMsg;
+                        bool ok = LocalSummarizer.TrySummarize(text, _settings, out distilled, out statusMsg);
+                        WriteJson(res, 200, new { ok = ok, text = distilled, message = statusMsg });
+                        return;
                     }
 
                     if (req.HttpMethod == "POST" && path == "/api/settings")
@@ -402,6 +427,15 @@ namespace AgentDock
                         if (body.ContainsKey("dockTopMost"))
                         {
                             _settings.dockTopMost = DictBool(body, "dockTopMost", _settings.dockTopMost);
+                        }
+                        if (body.ContainsKey("preferDesktopLaunch"))
+                        {
+                            _settings.preferDesktopLaunch = DictBool(body, "preferDesktopLaunch", _settings.preferDesktopLaunch);
+                        }
+                        if (body.ContainsKey("ollamaEndpoint"))
+                        {
+                            string oe = DictStr(body, "ollamaEndpoint", "").Trim();
+                            _settings.ollamaEndpoint = string.IsNullOrEmpty(oe) ? "http://127.0.0.1:11434" : oe;
                         }
                         if (body.ContainsKey("uiSkin"))
                         {

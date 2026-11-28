@@ -957,6 +957,64 @@ textarea {
   margin-top: 4px;
 }
 
+.kpi-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trend-panel {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  padding: 14px 18px;
+}
+
+[data-skin="liquid"] .trend-panel {
+  background: var(--lg-droplet);
+  border-color: var(--lg-border);
+  border-radius: 16px;
+}
+
+.trend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trend-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 12px;
+  height: 82px;
+  align-items: end;
+}
+
+.trend-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.trend-bar {
+  width: 100%;
+  max-width: 44px;
+  border-radius: 4px;
+  background: var(--accent);
+  opacity: 0.72;
+}
+
+.trend-bar.today {
+  opacity: 1;
+}
+
 .list-panel {
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -974,9 +1032,9 @@ textarea {
   padding: 15px 18px;
   border-bottom: 1px solid var(--border);
   display: grid;
-  grid-template-columns: 210px minmax(0, 1fr) auto;
+  grid-template-columns: 238px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 20px;
+  gap: 18px;
 }
 
 .engine-row:last-child {
@@ -998,6 +1056,8 @@ textarea {
   border-radius: 4px;
   background: var(--bg-subtle);
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .er-badge.live {

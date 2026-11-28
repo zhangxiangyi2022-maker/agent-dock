@@ -725,6 +725,9 @@ namespace AgentDock
             t.name = bin.name;
             t.shortName = bin.shortName;
             t.available = bin.available;
+            t.cliAvailable = bin.cliAvailable;
+            t.desktopAvailable = bin.desktopAvailable;
+            t.desktopAppName = bin.desktopAppName ?? "";
             t.resolvedPath = bin.displayPath;
             t.version = bin.version;
             t.isRunning = CliResolver.IsProcessRunning(id);
@@ -748,6 +751,10 @@ namespace AgentDock
             for (int i = 0; i < parsedFiles.Count; i++)
             {
                 ParsedSessionFile pf = parsedFiles[i];
+                if (pf.tokenEvents.Count > 0 || pf.summary.messageCount > 0)
+                {
+                    t.allTimeSessions++;
+                }
                 if (pf.summary.updatedUnixMs >= todayMs && pf.tokenEvents.Count > 0) t.sessionsToday++;
                 if (pf.summary.updatedUnixMs > latestActivityMs && pf.tokenEvents.Count > 0)
                 {
@@ -761,6 +768,8 @@ namespace AgentDock
                     {
                         t.activeModel = ev.model;
                     }
+                    t.allTimeNetTokens += ev.inputTokens + ev.outputTokens;
+                    t.allTimeCachedTokens += ev.cachedTokens;
                     if (ev.unixMs >= todayMs)
                     {
                         t.turnsToday++;
@@ -833,18 +842,19 @@ namespace AgentDock
 
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-            List<FileInfo> agyFiles = FindRecentFiles(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl", 10);
+            // Scan up to 180 session logs per engine (cached in memory by fileLength+lastWriteTicks so refreshes take <1ms!)
+            List<FileInfo> agyFiles = FindRecentFiles(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl", 180);
             List<ParsedSessionFile> agyParsed = new List<ParsedSessionFile>();
             for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript));
 
-            List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", 12);
+            List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", 220);
             List<ParsedSessionFile> rawClaudeParsed = new List<ParsedSessionFile>();
             for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
 
             List<ParsedSessionFile> claudeOnlyParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, false);
             List<ParsedSessionFile> deepseekParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, true);
 
-            List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", 8);
+            List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", 180);
             List<ParsedSessionFile> codexParsed = new List<ParsedSessionFile>();
             for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession));
 
@@ -859,11 +869,14 @@ namespace AgentDock
             ResolvedEngineBinary claudeCheck = CliResolver.ResolveEngine("claude");
             if (string.IsNullOrEmpty(dsTel.activeModel))
             {
-                dsTel.activeModel = (snap.deepseekKeyConfigured && claudeCheck.available)
-                    ? (rawSettings.deepseekModel ?? "deepseek-chat") + " · CLI 就绪"
-                    : "chat.deepseek.com · 网页直达";
+                dsTel.activeModel = (snap.deepseekKeyConfigured && claudeCheck.cliAvailable)
+                    ? (rawSettings.deepseekModel ?? "deepseek-chat") + " · CLI+桌面"
+                    : "DeepSeek 桌面窗就绪";
             }
             snap.engines.Add(dsTel);
+
+            // Compute Full-History & 7-Day Usage Ledger (Today + All-Time Total + Estimated API USD Value!)
+            snap.ledger = BuildUsageLedger(new List<List<ParsedSessionFile>> { agyParsed, rawClaudeParsed, codexParsed });
 
             List<SessionSummary> allSessions = new List<SessionSummary>();
             for (int i = 0; i < agyParsed.Count && i < 5; i++) allSessions.Add(agyParsed[i].summary);
@@ -878,6 +891,83 @@ namespace AgentDock
             snap.sessions = allSessions;
 
             return snap;
+        }
+
+        private static UsageLedger BuildUsageLedger(List<List<ParsedSessionFile>> groups)
+        {
+            UsageLedger led = new UsageLedger();
+            DateTime todayLocal = DateTime.Now.Date;
+            long todayStartMs = ToUnixMs(todayLocal.ToUniversalTime());
+            long weekStartMs = ToUnixMs(todayLocal.AddDays(-6).ToUniversalTime());
+
+            long[] dayStarts = new long[7];
+            for (int d = 0; d < 7; d++)
+            {
+                DateTime dayDt = todayLocal.AddDays(-6 + d);
+                dayStarts[d] = ToUnixMs(dayDt.ToUniversalTime());
+                led.last7Days.Add(new DailyUsageBucket
+                {
+                    date = dayDt.ToString("yyyy-MM-dd"),
+                    shortLabel = d == 6 ? "今日" : dayDt.ToString("MM/dd")
+                });
+            }
+
+            for (int g = 0; g < groups.Count; g++)
+            {
+                List<ParsedSessionFile> files = groups[g];
+                for (int i = 0; i < files.Count; i++)
+                {
+                    ParsedSessionFile pf = files[i];
+                    if (pf.tokenEvents.Count > 0 || pf.summary.messageCount > 0)
+                    {
+                        led.allTimeSessions++;
+                        if (pf.summary.updatedUnixMs >= todayStartMs) led.todaySessions++;
+                    }
+                    for (int j = 0; j < pf.tokenEvents.Count; j++)
+                    {
+                        TokenEvent ev = pf.tokenEvents[j];
+                        long net = ev.inputTokens + ev.outputTokens;
+                        led.allTimeInputTokens += ev.inputTokens;
+                        led.allTimeOutputTokens += ev.outputTokens;
+                        led.allTimeNetTokens += net;
+                        led.allTimeCachedTokens += ev.cachedTokens;
+
+                        if (ev.unixMs >= todayStartMs)
+                        {
+                            led.todayInputTokens += ev.inputTokens;
+                            led.todayOutputTokens += ev.outputTokens;
+                            led.todayNetTokens += net;
+                            led.todayCachedTokens += ev.cachedTokens;
+                        }
+                        if (ev.unixMs >= weekStartMs)
+                        {
+                            led.weekNetTokens += net;
+                            for (int d = 6; d >= 0; d--)
+                            {
+                                if (ev.unixMs >= dayStarts[d])
+                                {
+                                    led.last7Days[d].netTokens += net;
+                                    led.last7Days[d].cachedTokens += ev.cachedTokens;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            led.todayGrossTokens = led.todayNetTokens + led.todayCachedTokens;
+            led.allTimeGrossTokens = led.allTimeNetTokens + led.allTimeCachedTokens;
+
+            // Blended flagship API reference valuation ($3/M input, $15/M output, $0.30/M cache read vs $3/M uncached)
+            double rawInputCost = (led.allTimeInputTokens / 1000000.0) * 3.0;
+            double rawOutputCost = (led.allTimeOutputTokens / 1000000.0) * 15.0;
+            double cacheActualCost = (led.allTimeCachedTokens / 1000000.0) * 0.30;
+            double cacheSaved = (led.allTimeCachedTokens / 1000000.0) * 2.70;
+            led.estimatedApiCostUsd = Math.Round(rawInputCost + rawOutputCost + cacheActualCost, 2);
+            led.estimatedCacheSavedUsd = Math.Round(cacheSaved, 2);
+
+            return led;
         }
 
         public static RedactionResult BuildHandoffBrief(DesktopSnapshot snap, string sessionId, bool includeGit, string userGoal)
