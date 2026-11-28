@@ -14,6 +14,7 @@ $env:AGENTDOCK_PUBLIC_DIR = Join-Path $root "public"
 $refs = @(
     "System.dll",
     "System.Core.dll",
+    "System.Security.dll",
     "System.Drawing.dll",
     "System.Windows.Forms.dll",
     "System.Web.Extensions.dll",
@@ -23,7 +24,7 @@ $refs = @(
     "System.Xaml"
 )
 
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
+Add-Type -AssemblyName System.Security,System.Windows.Forms,System.Drawing,System.Web.Extensions,WindowsBase,PresentationCore,PresentationFramework,System.Xaml
 
 $csNames = @(
     "src\Models.cs",

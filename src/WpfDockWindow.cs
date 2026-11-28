@@ -496,7 +496,8 @@ namespace AgentDock
                 new EngineTelemetry { id = "agy", name = "Antigravity", shortName = "AGY", available = true },
                 new EngineTelemetry { id = "claude", name = "Claude Code", shortName = "Claude", available = true },
                 new EngineTelemetry { id = "codex", name = "Codex CLI", shortName = "Codex", available = true },
-                new EngineTelemetry { id = "gemini", name = "Gemini CLI", shortName = "Gemini", available = true }
+                new EngineTelemetry { id = "gemini", name = "Gemini CLI", shortName = "Gemini", available = true },
+                new EngineTelemetry { id = "deepseek", name = "DeepSeek", shortName = "DeepSeek", available = true }
             };
         }
 
@@ -510,13 +511,14 @@ namespace AgentDock
             List<EngineTelemetry> engines = GetEffectiveEngines();
 
             _islandEnginesPanel.Children.Clear();
-            for (int i = 0; i < engines.Count && i < 4; i++)
+            for (int i = 0; i < engines.Count && i < 5; i++)
             {
                 EngineTelemetry eng = engines[i];
+                string compactLabel = eng.id == "deepseek" ? "DS" : (eng.shortName ?? eng.id);
                 Border item = new Border
                 {
-                    Padding = new Thickness(6, 3, 6, 3),
-                    Margin = new Thickness(0, 0, i < 3 ? 2 : 0, 0),
+                    Padding = new Thickness(5.5, 3, 5.5, 3),
+                    Margin = new Thickness(0, 0, i < engines.Count - 1 ? 2 : 0, 0),
                     Background = Brushes.Transparent,
                     Cursor = Cursors.Hand
                 };
@@ -531,18 +533,18 @@ namespace AgentDock
                 {
                     Width = 6,
                     Height = 6,
-                    Margin = new Thickness(0, 0, 5, 0),
+                    Margin = new Thickness(0, 0, 4.5, 0),
                     Fill = new SolidColorBrush(!eng.available
                         ? Color.FromArgb(110, 161, 161, 170)
                         : (eng.isRunning ? Color.FromRgb(52, 211, 153) : Color.FromArgb(160, 212, 212, 216)))
                 });
                 row.Children.Add(new TextBlock
                 {
-                    Text = eng.shortName ?? eng.id,
+                    Text = compactLabel,
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Brushes.White,
-                    Margin = new Thickness(0, 0, 4, 0)
+                    Margin = new Thickness(0, 0, 3.5, 0)
                 });
                 row.Children.Add(new TextBlock
                 {
@@ -561,7 +563,7 @@ namespace AgentDock
             _flyoutPanel.Children.Clear();
             _flyoutPanel.Children.Add(MakeHairline());
 
-            for (int i = 0; i < engines.Count && i < 4; i++)
+            for (int i = 0; i < engines.Count && i < 5; i++)
             {
                 _flyoutPanel.Children.Add(BuildSheerEngineRow(engines[i]));
                 _flyoutPanel.Children.Add(MakeHairline());
@@ -631,7 +633,7 @@ namespace AgentDock
             copyPill.Click += delegate { if (QuickHandoffCopyRequested != null) QuickHandoffCopyRequested(); };
             actions.Children.Add(copyPill);
 
-            for (int i = 0; i < engines.Count && i < 4; i++)
+            for (int i = 0; i < engines.Count && i < 5; i++)
             {
                 EngineTelemetry targetEng = engines[i];
                 if (!targetEng.available) continue;

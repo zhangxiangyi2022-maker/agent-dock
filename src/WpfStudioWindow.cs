@@ -33,6 +33,8 @@ namespace AgentDock
         private string _selectedSessionId = "";
         private string _targetEngine = "claude";
         private bool _includeGit = true;
+        private string _handoffDepth = "standard"; // compact | standard | deep
+        private bool _showFullBriefPreview;
         private string _userGoal = "";
 
         private readonly Border _shellRoot;
@@ -63,9 +65,9 @@ namespace AgentDock
             _settings = settings ?? new AppSettings();
             Title = "AgentDock — Native Crystal Hub";
             DwmGlassHelper.ConfigureCrystalWindow(this, true);
-            Width = 1020;
-            Height = 660;
-            MinWidth = 820;
+            Width = 1120;
+            Height = 670;
+            MinWidth = 920;
             MinHeight = 520;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             UseLayoutRounding = true;
@@ -934,16 +936,17 @@ namespace AgentDock
             }
             if (current == null && filtered.Count > 0) current = filtered[0];
 
-            RedactionResult brief = TelemetryScanner.BuildHandoffBrief(
+            RedactionResult brief = TelemetryScanner.BuildHandoffBriefWithDepth(
                 snap,
                 current != null ? current.id : "",
                 _includeGit,
-                _userGoal
+                _userGoal,
+                _handoffDepth
             );
 
             DockPanel rightDock = new DockPanel();
 
-            // Detail Header
+            // Detail Header with Full-State Takeover Pack metrics
             Border detHead = new Border
             {
                 Padding = new Thickness(20, 14, 20, 12),
@@ -951,6 +954,17 @@ namespace AgentDock
                 BorderThickness = new Thickness(0, 0, 0, 1)
             };
             DockPanel dhRow = new DockPanel();
+            StackPanel rightBadges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+            Button previewToggleBtn = MakePillElementButton(
+                new TextBlock { Text = _showFullBriefPreview ? "返回对话脉络" : "查看全量接管单", FontSize = 11, Foreground = Brushes.White },
+                new Thickness(9, 4, 9, 4),
+                false,
+                _showFullBriefPreview
+            );
+            previewToggleBtn.Margin = new Thickness(0, 0, 6, 0);
+            previewToggleBtn.Click += delegate { _showFullBriefPreview = !_showFullBriefPreview; RebuildAll(); };
+            rightBadges.Children.Add(previewToggleBtn);
+
             Border shieldBadge = new Border
             {
                 CornerRadius = new CornerRadius(6),
@@ -958,16 +972,16 @@ namespace AgentDock
                 Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(44, 255, 255, 255)),
                 BorderThickness = new Thickness(0.8),
-                VerticalAlignment = VerticalAlignment.Top,
                 Child = new TextBlock
                 {
-                    Text = string.Format("本地自动脱敏 {0} 处", brief.count),
+                    Text = string.Format("脉络 {0} · 文件 {1} · {2:0.0}K 字 · 脱敏 {3}", brief.milestoneCount, brief.touchedFileCount, brief.charCount / 1000.0, brief.count),
                     FontSize = 11,
                     Foreground = Brushes.White
                 }
             };
-            DockPanel.SetDock(shieldBadge, Dock.Right);
-            dhRow.Children.Add(shieldBadge);
+            rightBadges.Children.Add(shieldBadge);
+            DockPanel.SetDock(rightBadges, Dock.Right);
+            dhRow.Children.Add(rightBadges);
 
             StackPanel dhLeft = new StackPanel();
             dhLeft.Children.Add(new TextBlock
@@ -1004,38 +1018,74 @@ namespace AgentDock
             };
             StackPanel actStack = new StackPanel();
 
+            // Row 1: Supplementary Goal Input (*) + Git & Depth Toggles (Auto)
+            Grid inputRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            inputRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
             TextBox goalBox = new TextBox
             {
                 Text = _userGoal,
-                Height = 32,
-                Padding = new Thickness(10, 5, 10, 5),
+                Height = 30,
+                Padding = new Thickness(10, 4, 10, 4),
                 Foreground = Brushes.White,
                 CaretBrush = Brushes.White,
                 Background = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
                 FontSize = 12,
-                Margin = new Thickness(0, 0, 0, 10)
+                Margin = new Thickness(0, 0, 8, 0)
             };
             goalBox.TextChanged += delegate { _userGoal = goalBox.Text; };
-            actStack.Children.Add(goalBox);
+            Grid.SetColumn(goalBox, 0);
+            inputRow.Children.Add(goalBox);
 
-            DockPanel botRow = new DockPanel { LastChildFill = false };
+            StackPanel leftOpts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             string gitLabel = (snap.gitChangedFiles != null && snap.gitChangedFiles.Count > 0)
-                ? string.Format("{0} Git 变更 ({1})", _includeGit ? "✓" : "○", snap.gitChangedFiles.Count)
-                : (_includeGit ? "✓ 附带 Git 变更" : "○ 附带 Git 变更");
+                ? string.Format("{0} Git ({1})", _includeGit ? "✓" : "○", snap.gitChangedFiles.Count)
+                : (_includeGit ? "✓ Git" : "○ Git");
             Button gitBtn = MakePillElementButton(
-                new TextBlock { Text = gitLabel, FontSize = 11.5, Foreground = Brushes.White },
-                new Thickness(10, 5, 10, 5),
+                new TextBlock { Text = gitLabel, FontSize = 11, Foreground = Brushes.White },
+                new Thickness(8.5, 5, 8.5, 5),
                 false,
                 _includeGit
             );
-            if (!string.IsNullOrEmpty(snap.gitBranch)) gitBtn.ToolTip = "当前分支: " + snap.gitBranch;
+            if (!string.IsNullOrEmpty(snap.gitBranch)) gitBtn.ToolTip = "附带当前分支未提交代码 Diff: " + snap.gitBranch;
+            gitBtn.Margin = new Thickness(0, 0, 4, 0);
             gitBtn.Click += delegate { _includeGit = !_includeGit; RebuildAll(); };
-            DockPanel.SetDock(gitBtn, Dock.Left);
-            botRow.Children.Add(gitBtn);
+            leftOpts.Children.Add(gitBtn);
 
-            StackPanel rightCta = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            string[] depthKeys = new string[] { "standard", "deep" };
+            string[] depthNames = new string[] { "标准接管", "全量深潜" };
+            for (int d = 0; d < depthKeys.Length; d++)
+            {
+                string dk = depthKeys[d];
+                bool dAct = _handoffDepth == dk;
+                Button db = MakePillElementButton(
+                    new TextBlock { Text = depthNames[d], FontSize = 10.5, FontWeight = dAct ? FontWeights.Bold : FontWeights.Normal, Foreground = Brushes.White },
+                    new Thickness(8, 5, 8, 5),
+                    false,
+                    dAct
+                );
+                db.Margin = new Thickness(0, 0, d == 0 ? 3 : 0, 0);
+                db.Click += delegate { _handoffDepth = dk; RebuildAll(); };
+                leftOpts.Children.Add(db);
+            }
+            Grid.SetColumn(leftOpts, 1);
+            inputRow.Children.Add(leftOpts);
+            actStack.Children.Add(inputRow);
+
+            // Row 2: Target Engines on Left + Copy / Seamless Takeover CTA on Right
+            DockPanel botRow = new DockPanel { LastChildFill = false };
+            StackPanel targetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            targetRow.Children.Add(new TextBlock
+            {
+                Text = "接手目标:",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(190, 228, 228, 231)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            });
             List<EngineTelemetry> engines = snap.engines ?? new List<EngineTelemetry>();
             for (int i = 0; i < engines.Count; i++)
             {
@@ -1045,31 +1095,35 @@ namespace AgentDock
                 bool isTgt = _targetEngine == tid;
                 Button tb = MakePillElementButton(
                     new TextBlock { Text = te.shortName, FontSize = 11, FontWeight = isTgt ? FontWeights.Bold : FontWeights.Medium, Foreground = Brushes.White },
-                    new Thickness(8.5, 4.5, 8.5, 4.5),
+                    new Thickness(9, 5, 9, 5),
                     false,
                     isTgt
                 );
                 tb.Margin = new Thickness(0, 0, 4, 0);
                 tb.Click += delegate { _targetEngine = tid; RebuildAll(); };
-                rightCta.Children.Add(tb);
+                targetRow.Children.Add(tb);
             }
+            DockPanel.SetDock(targetRow, Dock.Left);
+            botRow.Children.Add(targetRow);
 
-            Button copyBtn = MakePillButton("复制简报", new Thickness(11, 5, 11, 5), false);
-            copyBtn.Margin = new Thickness(6, 0, 6, 0);
+            StackPanel rightCta = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+
+            Button copyBtn = MakePillButton("复制接管包", new Thickness(10, 5, 10, 5), false);
+            copyBtn.Margin = new Thickness(5, 0, 5, 0);
             copyBtn.Click += delegate
             {
-                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, current != null ? current.id : "", _includeGit, _userGoal);
+                RedactionResult rr = TelemetryScanner.BuildHandoffBriefWithDepth(snap, current != null ? current.id : "", _includeGit, _userGoal, _handoffDepth);
                 System.Windows.Forms.Clipboard.SetText(rr.text);
-                ShowToast(rr.count > 0 ? string.Format("已自动脱敏 {0} 处并复制到剪贴板", rr.count) : "已复制接力简报到剪贴板");
+                ShowToast(string.Format("已复制 {0:0.0}K 字全量脱敏接管包", rr.charCount / 1000.0));
             };
             rightCta.Children.Add(copyBtn);
 
-            Button launchBtn = MakePillButton("注入终端 ↗", new Thickness(12, 5, 12, 5), true);
+            Button launchBtn = MakePillButton("无缝接手 ↗", new Thickness(11, 5, 11, 5), true);
             launchBtn.Click += delegate
             {
-                RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, current != null ? current.id : "", _includeGit, _userGoal);
+                RedactionResult rr = TelemetryScanner.BuildHandoffBriefWithDepth(snap, current != null ? current.id : "", _includeGit, _userGoal, _handoffDepth);
                 string msg;
-                CliResolver.LaunchInteractiveHandoff(_targetEngine, _settings.workspaceDir, rr.text, out msg);
+                CliResolver.LaunchInteractiveHandoffWithSettings(_targetEngine, _settings.workspaceDir, rr.text, _settings, out msg);
                 ShowToast(msg);
             };
             rightCta.Children.Add(launchBtn);
@@ -1081,51 +1135,109 @@ namespace AgentDock
             DockPanel.SetDock(actionBar, Dock.Bottom);
             rightDock.Children.Add(actionBar);
 
-            // Center Transcript Scroll
+            // Center Area: either Full Takeover Pack Markdown Preview OR Structured Milestones + Touched Files + Dialogue
             ScrollViewer trScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(20, 14, 20, 14) };
             StackPanel trStack = new StackPanel();
-            List<SessionMessage> msgs = (current != null && current.recentMessages != null) ? current.recentMessages : new List<SessionMessage>();
-            int startIdx = Math.Max(0, msgs.Count - 5);
-            for (int i = startIdx; i < msgs.Count; i++)
-            {
-                SessionMessage m = msgs[i];
-                bool isUser = m.role == "user";
-                Grid turn = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-                turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
-                turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                TextBlock roleTb = new TextBlock
-                {
-                    Text = isUser ? "USER" : "AGENT",
-                    FontFamily = MonoFont,
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(isUser ? Color.FromRgb(147, 197, 253) : Color.FromArgb(175, 212, 212, 216)),
-                    Margin = new Thickness(0, 2, 0, 0)
-                };
-                Grid.SetColumn(roleTb, 0);
-                turn.Children.Add(roleTb);
-
-                TextBlock bodyTb = new TextBlock
-                {
-                    Text = m.text ?? "",
-                    FontSize = 12.5,
-                    LineHeight = 20,
-                    Foreground = Brushes.White,
-                    TextWrapping = TextWrapping.Wrap
-                };
-                Grid.SetColumn(bodyTb, 1);
-                turn.Children.Add(bodyTb);
-                trStack.Children.Add(turn);
-            }
-            if (msgs.Count == 0)
+            if (_showFullBriefPreview)
             {
                 trStack.Children.Add(new TextBlock
                 {
-                    Text = "点击左侧任意会话，自动提取上下文并生成本地脱敏接力单。",
-                    FontSize = 12.5,
-                    Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231))
+                    Text = brief.text ?? "",
+                    FontFamily = MonoFont,
+                    FontSize = 11.5,
+                    LineHeight = 19,
+                    Foreground = Brushes.White,
+                    TextWrapping = TextWrapping.Wrap
                 });
+            }
+            else
+            {
+                if (current != null && ((current.keyMilestones != null && current.keyMilestones.Count > 0) || (current.touchedFiles != null && current.touchedFiles.Count > 0)))
+                {
+                    Border summaryPod = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(13, 10, 13, 10),
+                        Margin = new Thickness(0, 0, 0, 14),
+                        Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
+                        BorderThickness = new Thickness(0.8)
+                    };
+                    StackPanel podSp = new StackPanel();
+                    if (current.keyMilestones != null && current.keyMilestones.Count > 0)
+                    {
+                        podSp.Children.Add(new TextBlock
+                        {
+                            Text = "初始目标: " + current.keyMilestones[0],
+                            FontSize = 11.5,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = new SolidColorBrush(Color.FromRgb(186, 230, 253)),
+                            TextTrimming = TextTrimming.CharacterEllipsis
+                        });
+                    }
+                    if (current.touchedFiles != null && current.touchedFiles.Count > 0)
+                    {
+                        int takeF = Math.Min(4, current.touchedFiles.Count);
+                        string joined = string.Join(" , ", current.touchedFiles.GetRange(0, takeF).ToArray());
+                        if (current.touchedFiles.Count > takeF) joined += string.Format(" 等 {0} 个文件", current.touchedFiles.Count);
+                        podSp.Children.Add(new TextBlock
+                        {
+                            Text = "已改文件: " + joined,
+                            FontFamily = MonoFont,
+                            FontSize = 10.5,
+                            Foreground = new SolidColorBrush(Color.FromArgb(200, 228, 228, 231)),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Margin = new Thickness(0, 4, 0, 0)
+                        });
+                    }
+                    summaryPod.Child = podSp;
+                    trStack.Children.Add(summaryPod);
+                }
+
+                List<SessionMessage> msgs = (current != null && current.recentMessages != null) ? current.recentMessages : new List<SessionMessage>();
+                int startIdx = Math.Max(0, msgs.Count - 6);
+                for (int i = startIdx; i < msgs.Count; i++)
+                {
+                    SessionMessage m = msgs[i];
+                    bool isUser = m.role == "user";
+                    Grid turn = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+                    turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+                    turn.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    TextBlock roleTb = new TextBlock
+                    {
+                        Text = isUser ? "USER" : "AGENT",
+                        FontFamily = MonoFont,
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = new SolidColorBrush(isUser ? Color.FromRgb(147, 197, 253) : Color.FromArgb(175, 212, 212, 216)),
+                        Margin = new Thickness(0, 2, 0, 0)
+                    };
+                    Grid.SetColumn(roleTb, 0);
+                    turn.Children.Add(roleTb);
+
+                    TextBlock bodyTb = new TextBlock
+                    {
+                        Text = m.text ?? "",
+                        FontSize = 12.5,
+                        LineHeight = 20,
+                        Foreground = Brushes.White,
+                        TextWrapping = TextWrapping.Wrap
+                    };
+                    Grid.SetColumn(bodyTb, 1);
+                    turn.Children.Add(bodyTb);
+                    trStack.Children.Add(turn);
+                }
+                if (msgs.Count == 0)
+                {
+                    trStack.Children.Add(new TextBlock
+                    {
+                        Text = "点击左侧任意会话，自动提取初始目标、已改文件、Git Diff 与完整有效上下文。",
+                        FontSize = 12.5,
+                        Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231))
+                    });
+                }
             }
             trScroll.Content = trStack;
             rightDock.Children.Add(trScroll);
@@ -1322,6 +1434,55 @@ namespace AgentDock
             };
             StackPanel list = new StackPanel();
 
+            // Row 0: DeepSeek Dual-Mode Configuration (DPAPI Encrypted CLI + Web Fallback)
+            StackPanel dsControls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string curDsModel = _settings.deepseekModel == "deepseek-reasoner" ? "deepseek-reasoner" : "deepseek-chat";
+            Button modelBtn = MakePillElementButton(
+                new TextBlock { Text = curDsModel == "deepseek-reasoner" ? "R1 (reasoner)" : "V3 (chat)", FontSize = 11, Foreground = Brushes.White },
+                new Thickness(9, 5, 9, 5),
+                false,
+                true
+            );
+            modelBtn.Margin = new Thickness(0, 0, 6, 0);
+            modelBtn.Click += delegate
+            {
+                _settings.deepseekModel = curDsModel == "deepseek-chat" ? "deepseek-reasoner" : "deepseek-chat";
+                SettingsStore.Save(_settings);
+                if (RefreshRequested != null) RefreshRequested();
+                RebuildAll();
+            };
+            dsControls.Children.Add(modelBtn);
+
+            PasswordBox dsKeyBox = new PasswordBox
+            {
+                Width = 165,
+                Height = 28,
+                Padding = new Thickness(8, 4, 8, 4),
+                Foreground = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            dsControls.Children.Add(dsKeyBox);
+
+            Button saveDsBtn = MakePillButton("保存 Key", new Thickness(10, 5, 10, 5), true);
+            saveDsBtn.Margin = new Thickness(0, 0, 4, 0);
+            saveDsBtn.Click += delegate
+            {
+                SettingsStore.SetDeepSeekApiKey(_settings, dsKeyBox.Password);
+                SettingsStore.Save(_settings);
+                dsKeyBox.Password = "";
+                if (RefreshRequested != null) RefreshRequested();
+                ShowToast(string.IsNullOrEmpty(_settings.deepseekKeyProtected) ? "已切回 DeepSeek 网页直达兜底" : "DeepSeek Key 已本机加密保存（终端拉起就绪）");
+            };
+            dsControls.Children.Add(saveDsBtn);
+
+            string dsDesc = (snap != null && !string.IsNullOrEmpty(snap.deepseekModeLabel))
+                ? snap.deepseekModeLabel
+                : "填入 Key 则以 Claude Code 兼容终端启动；留空保存则默认复制简报并打开 chat.deepseek.com";
+            list.Children.Add(MakeSettingRow("DeepSeek 双模兜底接入", dsDesc, dsControls, true));
+
             // Row 1: Cursor Rim Light & Force-Press
             Button rimToggle = MakePillButton(IsLiquidMode ? "已开启" : "已关闭", new Thickness(12, 5, 12, 5), IsLiquidMode);
             rimToggle.Click += delegate
@@ -1394,8 +1555,8 @@ namespace AgentDock
             WpfStudioWindow win = new WpfStudioWindow(s);
             win._view = viewName;
             win.UpdateSnapshot(snap);
-            win._shellRoot.Width = 1000;
-            win._shellRoot.Height = 620;
+            win._shellRoot.Width = 1120;
+            win._shellRoot.Height = 640;
             win.StepPhysics(new Point(460, 180));
             win.Content = null;
             WpfDockWindow.SaveElementOverWallpaperPng(win._shellRoot, outPngPath, 28);

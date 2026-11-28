@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -7,6 +9,8 @@ namespace AgentDock
 {
     public static class SettingsStore
     {
+        private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("AgentDock.DeepSeek.V1");
+
         private static string GetSettingsPath()
         {
             string dir = Path.Combine(
@@ -14,6 +18,85 @@ namespace AgentDock
                 "AgentDock"
             );
             return Path.Combine(dir, "settings.json");
+        }
+
+        public static void SetDeepSeekApiKey(AppSettings settings, string plainKey)
+        {
+            if (settings == null) return;
+            string clean = (plainKey ?? "").Trim();
+            if (string.IsNullOrEmpty(clean))
+            {
+                settings.deepseekKeyProtected = "";
+                return;
+            }
+            try
+            {
+                byte[] raw = Encoding.UTF8.GetBytes(clean);
+                byte[] enc = ProtectedData.Protect(raw, DpapiEntropy, DataProtectionScope.CurrentUser);
+                settings.deepseekKeyProtected = Convert.ToBase64String(enc);
+            }
+            catch
+            {
+                settings.deepseekKeyProtected = "";
+            }
+        }
+
+        public static string DecryptStoredDeepSeekKey(AppSettings settings)
+        {
+            if (settings == null || string.IsNullOrEmpty(settings.deepseekKeyProtected)) return "";
+            try
+            {
+                byte[] enc = Convert.FromBase64String(settings.deepseekKeyProtected);
+                byte[] dec = ProtectedData.Unprotect(enc, DpapiEntropy, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(dec).Trim();
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static string GetEffectiveDeepSeekKey(AppSettings settings, out string modeSummary)
+        {
+            string stored = DecryptStoredDeepSeekKey(settings);
+            if (!string.IsNullOrEmpty(stored))
+            {
+                string tail = stored.Length >= 4 ? stored.Substring(stored.Length - 4) : "****";
+                modeSummary = "已配置 Key (****" + tail + " · DPAPI 本机加密)";
+                return stored;
+            }
+
+            string envKey = (Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY") ?? "").Trim();
+            if (string.IsNullOrEmpty(envKey))
+            {
+                envKey = (Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY", EnvironmentVariableTarget.User) ?? "").Trim();
+            }
+            if (!string.IsNullOrEmpty(envKey))
+            {
+                modeSummary = "已读取系统环境变量 DEEPSEEK_API_KEY";
+                return envKey;
+            }
+
+            modeSummary = "未配置 Key · 默认网页直达 (chat.deepseek.com)";
+            return "";
+        }
+
+        public static AppSettings CreateSanitizedCopyForWeb(AppSettings src)
+        {
+            if (src == null) return new AppSettings();
+            AppSettings copy = new AppSettings();
+            copy.dockVisible = src.dockVisible;
+            copy.dockTopMost = src.dockTopMost;
+            copy.dockX = src.dockX;
+            copy.dockY = src.dockY;
+            copy.workspaceDir = src.workspaceDir;
+            copy.uiSkin = src.uiSkin;
+            copy.glassOpacity = src.glassOpacity;
+            copy.deepseekModel = string.IsNullOrEmpty(src.deepseekModel) ? "deepseek-chat" : src.deepseekModel;
+            // Never expose encrypted blob over HTTP JSON
+            copy.deepseekKeyProtected = "";
+            copy.budgets5h = new Dictionary<string, long>(src.budgets5h);
+            return copy;
         }
 
         public static AppSettings Load()
@@ -38,6 +121,14 @@ namespace AgentDock
                 if (loaded.glassOpacity < 8 || loaded.glassOpacity > 98)
                 {
                     loaded.glassOpacity = defaults.glassOpacity;
+                }
+                if (loaded.deepseekModel != "deepseek-reasoner" && loaded.deepseekModel != "deepseek-chat")
+                {
+                    loaded.deepseekModel = "deepseek-chat";
+                }
+                if (loaded.deepseekKeyProtected == null)
+                {
+                    loaded.deepseekKeyProtected = "";
                 }
                 if (loaded.budgets5h == null)
                 {

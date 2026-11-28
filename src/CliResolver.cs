@@ -141,6 +141,17 @@ namespace AgentDock
                     res.available = exe != null;
                 }
             }
+            else if (id == "deepseek")
+            {
+                res.name = "DeepSeek";
+                res.shortName = "DeepSeek";
+                ResolvedEngineBinary claudeBin = ResolveEngine("claude");
+                res.executablePath = claudeBin.available ? claudeBin.executablePath : "https://chat.deepseek.com/";
+                res.displayPath = claudeBin.available ? "api.deepseek.com/anthropic (Claude Code)" : "https://chat.deepseek.com/";
+                res.available = true;
+                res.version = claudeBin.available ? "Dual-Mode" : "Web";
+                return res;
+            }
 
             if (res.available)
             {
@@ -271,6 +282,135 @@ namespace AgentDock
 
         public static bool LaunchInteractiveHandoff(string engineId, string workspaceDir, string handoffPrompt, out string message)
         {
+            return LaunchInteractiveHandoffWithSettings(engineId, workspaceDir, handoffPrompt, SettingsStore.Load(), out message);
+        }
+
+        private static void CopyToClipboardSta(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA)
+                {
+                    System.Windows.Forms.Clipboard.SetText(text);
+                    return;
+                }
+                System.Threading.ManualResetEvent done = new System.Threading.ManualResetEvent(false);
+                System.Threading.Thread t = new System.Threading.Thread(new System.Threading.ThreadStart(delegate
+                {
+                    try { System.Windows.Forms.Clipboard.SetText(text); }
+                    catch { }
+                    finally { done.Set(); }
+                }));
+                t.SetApartmentState(System.Threading.ApartmentState.STA);
+                t.Start();
+                done.WaitOne(1500);
+            }
+            catch { }
+        }
+
+        public static bool LaunchInteractiveHandoffWithSettings(string engineId, string workspaceDir, string handoffPrompt, AppSettings settings, out string message)
+        {
+            AppSettings effSettings = settings ?? SettingsStore.Load();
+
+            // DeepSeek Dual-Mode Handoff:
+            // 1) If API Key configured + Claude Code CLI installed -> spawn isolated DeepSeek-backed Claude Code terminal (no plaintext key on disk!)
+            // 2) Otherwise -> copy redacted brief to clipboard + open chat.deepseek.com immediately!
+            if (engineId == "deepseek")
+            {
+                CopyToClipboardSta(handoffPrompt ?? "");
+                string modeDesc;
+                string dsKey = SettingsStore.GetEffectiveDeepSeekKey(effSettings, out modeDesc);
+                ResolvedEngineBinary claudeBin = ResolveEngine("claude");
+
+                if (string.IsNullOrEmpty(dsKey) || !claudeBin.available)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo("https://chat.deepseek.com/") { UseShellExecute = true });
+                        message = "已复制脱敏简报并打开 chat.deepseek.com（Ctrl+V 粘贴即可接着聊；在设置填入 API Key 可直接拉起终端）";
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        message = "已复制简报，打开浏览器失败: " + ex.Message;
+                        return false;
+                    }
+                }
+
+                string dsSafeCwd = (!string.IsNullOrEmpty(workspaceDir) && Directory.Exists(workspaceDir))
+                    ? workspaceDir
+                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string dsTempDir = Path.Combine(Path.GetTempPath(), "AgentDock");
+                if (!Directory.Exists(dsTempDir)) Directory.CreateDirectory(dsTempDir);
+
+                string dsSuffix = DateTime.UtcNow.Ticks.ToString();
+                string dsPromptFile = Path.Combine(dsTempDir, "takeover-" + dsSuffix + ".md");
+                string dsRunnerPs1 = Path.Combine(dsTempDir, "launch-ds-" + dsSuffix + ".ps1");
+                File.WriteAllText(dsPromptFile, handoffPrompt ?? "", new UTF8Encoding(false));
+
+                // Encrypt key with CurrentUser DPAPI so even the temp .ps1 launcher never contains a plaintext API key
+                byte[] entropy = Encoding.UTF8.GetBytes("AgentDock.DeepSeek.V1");
+                string runtimeProtectedB64 = Convert.ToBase64String(
+                    System.Security.Cryptography.ProtectedData.Protect(
+                        Encoding.UTF8.GetBytes(dsKey),
+                        entropy,
+                        System.Security.Cryptography.DataProtectionScope.CurrentUser
+                    )
+                );
+                string dsModel = (effSettings.deepseekModel == "deepseek-reasoner") ? "deepseek-reasoner" : "deepseek-chat";
+                string dsBootstrap = "请立即读取本地接管简报文件 \"" + dsPromptFile + "\" 的完整内容（内含前序 AI 会话的初始目标、关键决策脉络、已修改文件清单、Git Diff 与最近完整对话）。读完后无需寒暄或重复询问背景，先快速核对工作区对应代码文件，直接无缝接手继续完成任务！";
+
+                StringBuilder dsPs = new StringBuilder();
+                dsPs.AppendLine("Add-Type -AssemblyName System.Security");
+                dsPs.AppendLine("$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8");
+                dsPs.AppendLine("Set-Location -LiteralPath '" + dsSafeCwd.Replace("'", "''") + "'");
+                dsPs.AppendLine("$ent = [System.Text.Encoding]::UTF8.GetBytes('AgentDock.DeepSeek.V1')");
+                dsPs.AppendLine("$enc = [Convert]::FromBase64String('" + runtimeProtectedB64 + "')");
+                dsPs.AppendLine("$k = [System.Text.Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect($enc, $ent, [System.Security.Cryptography.DataProtectionScope]::CurrentUser))");
+                dsPs.AppendLine("$env:ANTHROPIC_BASE_URL = 'https://api.deepseek.com/anthropic'");
+                dsPs.AppendLine("$env:ANTHROPIC_AUTH_TOKEN = $k");
+                dsPs.AppendLine("$env:ANTHROPIC_API_KEY = $k");
+                dsPs.AppendLine("$env:ANTHROPIC_MODEL = '" + dsModel + "'");
+                dsPs.AppendLine("$env:ANTHROPIC_SMALL_FAST_MODEL = 'deepseek-chat'");
+                dsPs.AppendLine("$env:API_TIMEOUT_MS = '600000'");
+                dsPs.AppendLine("$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'");
+                dsPs.AppendLine("Remove-Variable k, enc -ErrorAction SilentlyContinue");
+                dsPs.AppendLine("$boot = '" + dsBootstrap.Replace("'", "''") + "'");
+                dsPs.AppendLine("Write-Host '=== AgentDock Full-State Takeover -> DeepSeek (" + dsModel + ") ===' -ForegroundColor Cyan");
+                dsPs.AppendLine("& '" + claudeBin.executablePath.Replace("'", "''") + "' $boot");
+
+                File.WriteAllText(dsRunnerPs1, dsPs.ToString(), new UTF8Encoding(true));
+
+                try
+                {
+                    ProcessStartInfo dsPsi = new ProcessStartInfo();
+                    string wt = FindOnPath(new string[] { "wt.exe" });
+                    string pwshExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+                    if (!File.Exists(pwshExe)) pwshExe = "powershell.exe";
+                    if (wt != null)
+                    {
+                        dsPsi.FileName = wt;
+                        dsPsi.Arguments = "-d " + QuoteArg(dsSafeCwd) + " " + QuoteArg(pwshExe) + " -NoExit -ExecutionPolicy Bypass -File " + QuoteArg(dsRunnerPs1);
+                    }
+                    else
+                    {
+                        dsPsi.FileName = pwshExe;
+                        dsPsi.Arguments = "-NoExit -ExecutionPolicy Bypass -File " + QuoteArg(dsRunnerPs1);
+                        dsPsi.WorkingDirectory = dsSafeCwd;
+                    }
+                    dsPsi.UseShellExecute = true;
+                    Process.Start(dsPsi);
+                    message = "已用 DeepSeek (" + dsModel + ") 拉起 Claude Code 终端并注入上下文";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    message = "启动 DeepSeek 终端失败: " + ex.Message;
+                    return false;
+                }
+            }
+
             ResolvedEngineBinary bin = ResolveEngine(engineId);
             if (!bin.available)
             {
@@ -286,34 +426,38 @@ namespace AgentDock
             if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir);
 
             string idSuffix = DateTime.UtcNow.Ticks.ToString();
-            string promptFile = Path.Combine(tempDir, "handoff-" + idSuffix + ".txt");
+            string promptFile = Path.Combine(tempDir, "takeover-" + idSuffix + ".md");
             string runnerPs1 = Path.Combine(tempDir, "launch-" + idSuffix + ".ps1");
 
             File.WriteAllText(promptFile, handoffPrompt ?? "", new UTF8Encoding(false));
+            CopyToClipboardSta(handoffPrompt ?? "");
+
+            // Use file-pointer bootstrap so 20KB-50KB full takeover packs never hit Win32 8191/32767 CLI arg limits!
+            string bootInstruction = "请立即读取本地接管简报文件 \"" + promptFile + "\" 的完整内容（内含前序 AI 会话的初始目标、关键决策脉络、已修改文件清单、Git Diff 与最近完整对话）。读完后无需寒暄或重复询问背景，先快速核对工作区对应代码文件，直接无缝接手继续完成任务！";
 
             StringBuilder ps = new StringBuilder();
             ps.AppendLine("$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8");
             ps.AppendLine("Set-Location -LiteralPath '" + safeCwd.Replace("'", "''") + "'");
-            ps.AppendLine("$prompt = Get-Content -LiteralPath '" + promptFile.Replace("'", "''") + "' -Raw -Encoding UTF8");
-            ps.AppendLine("Write-Host '=== AgentDock Cross-Agent Handoff ===' -ForegroundColor Cyan");
+            ps.AppendLine("$boot = '" + bootInstruction.Replace("'", "''") + "'");
+            ps.AppendLine("Write-Host '=== AgentDock Full-State Takeover (" + promptFile.Replace("'", "''") + ") ===' -ForegroundColor Cyan");
             if (bin.scriptPath != null)
             {
                 if (engineId == "codex")
                 {
-                    ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' '" + bin.scriptPath.Replace("'", "''") + "' $prompt");
+                    ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' '" + bin.scriptPath.Replace("'", "''") + "' $boot");
                 }
                 else if (engineId == "gemini")
                 {
-                    ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' '" + bin.scriptPath.Replace("'", "''") + "' -i $prompt");
+                    ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' '" + bin.scriptPath.Replace("'", "''") + "' -i $boot");
                 }
             }
             else if (engineId == "agy")
             {
-                ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' --prompt-interactive $prompt");
+                ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' --prompt-interactive $boot");
             }
             else if (engineId == "claude")
             {
-                ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' $prompt");
+                ps.AppendLine("& '" + bin.executablePath.Replace("'", "''") + "' $boot");
             }
 
             File.WriteAllText(runnerPs1, ps.ToString(), new UTF8Encoding(true));
@@ -395,6 +539,43 @@ namespace AgentDock
             }
             catch
             {
+            }
+        }
+
+        public static string ReadGitDiffExcerpt(string workspaceDir, int maxChars)
+        {
+            if (string.IsNullOrEmpty(workspaceDir) || !Directory.Exists(workspaceDir) || maxChars <= 0) return "";
+            try
+            {
+                string gitExe = FindOnPath(new string[] { "git.exe" });
+                if (gitExe == null) return "";
+
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = gitExe;
+                psi.Arguments = "-C " + QuoteArg(workspaceDir) + " diff --no-color --unified=2 HEAD";
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc == null) return "";
+                    string output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(2000);
+                    if (string.IsNullOrEmpty(output)) return "";
+                    string clean = output.Trim();
+                    if (clean.Length > maxChars)
+                    {
+                        clean = clean.Substring(0, maxChars) + "\n... [diff 已截断，接手后可在本地运行 git diff 查看完整变更]";
+                    }
+                    return clean;
+                }
+            }
+            catch
+            {
+                return "";
             }
         }
 

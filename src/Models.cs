@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Web.Script.Serialization;
 
 namespace AgentDock
 {
@@ -46,10 +47,14 @@ namespace AgentDock
         public int messageCount { get; set; }
         public long totalTokens { get; set; }
         public string preview { get; set; }
+        public List<string> touchedFiles { get; set; }
+        public List<string> keyMilestones { get; set; }
         public List<SessionMessage> recentMessages { get; set; }
 
         public SessionSummary()
         {
+            touchedFiles = new List<string>();
+            keyMilestones = new List<string>();
             recentMessages = new List<SessionMessage>();
         }
     }
@@ -63,6 +68,8 @@ namespace AgentDock
         public string workspaceDir { get; set; }
         public string uiSkin { get; set; }
         public int glassOpacity { get; set; }
+        public string deepseekModel { get; set; }
+        public string deepseekKeyProtected { get; set; }
         public Dictionary<string, long> budgets5h { get; set; }
 
         public AppSettings()
@@ -74,11 +81,14 @@ namespace AgentDock
             workspaceDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             uiSkin = "liquid";
             glassOpacity = 26;
+            deepseekModel = "deepseek-chat";
+            deepseekKeyProtected = "";
             budgets5h = new Dictionary<string, long>();
             budgets5h["agy"] = 1200000L;
             budgets5h["claude"] = 800000L;
             budgets5h["codex"] = 1000000L;
             budgets5h["gemini"] = 1500000L;
+            budgets5h["deepseek"] = 3000000L;
         }
     }
 
@@ -90,6 +100,8 @@ namespace AgentDock
         public List<string> gitChangedFiles { get; set; }
         public bool startupEnabled { get; set; }
         public bool desktopShortcutExists { get; set; }
+        public bool deepseekKeyConfigured { get; set; }
+        public string deepseekModeLabel { get; set; }
         public List<EngineTelemetry> engines { get; set; }
         public List<SessionSummary> sessions { get; set; }
         public AppSettings settings { get; set; }
@@ -106,5 +118,8 @@ namespace AgentDock
     {
         public string text { get; set; }
         public int count { get; set; }
+        public int charCount { get; set; }
+        public int milestoneCount { get; set; }
+        public int touchedFileCount { get; set; }
     }
 }

@@ -1,8 +1,8 @@
 <div align="center">
   <img src="public/icon.png" alt="AgentDock Icon" width="88" />
   <h1>AgentDock</h1>
-  <p><strong>Windows 桌面多 AI 状态条 · 5h 容量监控 · 跨端无损上下文接力</strong></p>
-  <p><em>Clean Native Desktop Status Bar, 5h Quota Radar &amp; Privacy-First Context Handoff for Antigravity, Claude Code, Codex CLI &amp; Gemini CLI</em></p>
+  <p><strong>Windows 原生透明桌面多 AI 状态条 · 5h 容量监控 · 全量工程现场热插拔接管</strong></p>
+  <p><em>Native Win11 DWM Transparent Status Bar, 5h Quota Radar &amp; Full-State Session Takeover Hub for Antigravity, Claude Code, Codex, Gemini &amp; DeepSeek</em></p>
 
   <p>
     <a href="https://github.com/zhangxiangyi2022-maker/agent-dock/releases/latest">
@@ -58,10 +58,10 @@
 
 ## 核心功能
 
-- **四大本地 CLI 统一监控**：自动识别本机 `agy`、`claude`、`codex`、`gemini` 可执行文件、运行状态与活跃模型，本地统计 5h 滚动窗口消耗、重置倒计时与今日缓存命中省流（`Cache Read`）。
-- **跨工具一键无损接力**：自动提取任意历史对话上下文 + 当前工作区 `git status` 分支与未提交变更，支持 **一键复制简报** 或 **直接拉起目标 CLI 终端注入上下文继续对话**。
-- **默认本地隐私脱敏**：生成交接简报前，100% 在本地自动识别并打码 API Keys (`sk-*` / `sk-ant-*` / `AIza*`)、GitHub Tokens、JWT、PEM 私钥、数据库连接串、邮箱与手机号。
-- **纯本地零信任安全**：仅绑定 `127.0.0.1` 随机端口 + 一次性会话鉴权 Token；只读取公开会话 JSONL 日志，绝不触碰任何登录态或密钥环，零外网请求。
+- **五大引擎统一监控 + DeepSeek 双模兜底**：自动识别本机 `agy`、`claude`、`codex`、`gemini` 并内置 **DeepSeek 双模通道**——配置 API Key（本机 DPAPI 加密存储）时一键以 DeepSeek 模型拉起 `Claude Code` 兼容终端（且自动把日志中的 `deepseek-*` 消耗从 Claude 官方 5h 额度中剥离独立统计）；未配 Key 时自动复制接管包并直达 `chat.deepseek.com` 网页版。
+- **全量工程现场热插拔接管（非残缺摘要）**：不再只截最后两三句对话！从本地会话 JSONL 与 Git 仓库实时编译完整 **《工程状态接管包》**——包含 **第 1 轮初始需求 + 历次关键转向指令脉络 + 本会话已触碰/修改的文件清单 + 未提交 `git diff` 代码片段 + 最近完整有效上下文**，通过本地临时文件引导协议突破 Windows 命令行长度限制，让新 AI 第 1 秒直接读代码原地续写。
+- **原生 Win11 DWM 真透明模糊 + `cc-switch` 极简双栏**：主界面与顶部悬浮条直接透出并高斯模糊真实桌面壁纸，内置 **极透 / 冰晶 / 柔雾 / 实底** 四档通透度一键切换。
+- **默认本地隐私脱敏 & 零信任安全**：生成接管包前自动在本地打码 API Keys、GitHub Tokens、JWT、PEM 私钥、数据库连接串、邮箱与手机号；仅绑定 `127.0.0.1` 随机端口 + 一次性鉴权 Token，绝不读取账号登录态或私密凭据。
 
 ---
 

@@ -246,7 +246,7 @@ namespace AgentDock
                 DesktopSnapshot snap = _webServer.GetOrCollectSnapshot();
                 RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, sessionId ?? "", true, "");
                 string msg;
-                bool ok = CliResolver.LaunchInteractiveHandoff(targetEngine, _settings.workspaceDir, rr.text, out msg);
+                bool ok = CliResolver.LaunchInteractiveHandoffWithSettings(targetEngine, _settings.workspaceDir, rr.text, _settings, out msg);
                 _trayIcon.ShowBalloonTip(2400, ok ? "已拉起目标 CLI" : "启动提示", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
             }
             catch (Exception ex)

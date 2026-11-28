@@ -28,22 +28,31 @@ namespace AgentDock
             Assert(rr.count >= 3, "redaction count >= 3");
             Console.WriteLine("  [PASS] Redactor redacts secrets & PII while preserving safe fixtures");
 
-            // 2. CLI Resolver test
+            // 2. CLI Resolver & DPAPI DeepSeek key protection test
             ResolvedEngineBinary agy = CliResolver.ResolveEngine("agy");
             ResolvedEngineBinary claude = CliResolver.ResolveEngine("claude");
             ResolvedEngineBinary codex = CliResolver.ResolveEngine("codex");
             ResolvedEngineBinary gemini = CliResolver.ResolveEngine("gemini");
-            Assert(agy.id == "agy" && claude.id == "claude" && codex.id == "codex" && gemini.id == "gemini", "engine IDs match");
-            Console.WriteLine("  [PASS] CliResolver resolved engines (agy={0}, claude={1}, codex={2}, gemini={3})",
-                agy.available, claude.available, codex.available, gemini.available);
+            ResolvedEngineBinary deepseek = CliResolver.ResolveEngine("deepseek");
+            Assert(agy.id == "agy" && claude.id == "claude" && codex.id == "codex" && gemini.id == "gemini" && deepseek.id == "deepseek" && deepseek.available, "engine IDs match");
+            Assert(TelemetryScanner.IsDeepSeekModel("deepseek-reasoner") && !TelemetryScanner.IsDeepSeekModel("claude-opus-4-6"), "DeepSeek model classifier");
+
+            AppSettings dpapiTest = new AppSettings();
+            SettingsStore.SetDeepSeekApiKey(dpapiTest, "sk-test-dpapi-secret-9988");
+            Assert(!string.IsNullOrEmpty(dpapiTest.deepseekKeyProtected) && !dpapiTest.deepseekKeyProtected.Contains("9988"), "DPAPI ciphertext must not contain plaintext");
+            Assert(SettingsStore.DecryptStoredDeepSeekKey(dpapiTest) == "sk-test-dpapi-secret-9988", "DPAPI round-trip must recover key");
+            AppSettings sanitized = SettingsStore.CreateSanitizedCopyForWeb(dpapiTest);
+            Assert(string.IsNullOrEmpty(sanitized.deepseekKeyProtected), "Web sanitized copy must strip encrypted key");
+            Console.WriteLine("  [PASS] CliResolver & DPAPI DeepSeek dual-mode verified (agy={0}, claude={1}, codex={2}, gemini={3}, deepseek={4})",
+                agy.available, claude.available, codex.available, gemini.available, deepseek.available);
 
             // 3. TelemetryScanner & Handoff brief test
             AppSettings settings = new AppSettings();
             DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(settings);
-            Assert(snap.engines.Count == 4, "snapshot must return 4 engines");
-            RedactionResult brief = TelemetryScanner.BuildHandoffBrief(snap, "", false, "Test goal Bearer secretToken1234567890");
+            Assert(snap.engines.Count == 5, "snapshot must return 5 engines including DeepSeek");
+            RedactionResult brief = TelemetryScanner.BuildHandoffBriefWithDepth(snap, "", false, "Test goal Bearer secretToken1234567890", "deep");
             Assert(!brief.text.Contains("secretToken1234567890"), "handoff brief must redact bearer token");
-            Assert(brief.text.Contains("Cross-Agent"), "handoff brief must include structured header");
+            Assert(brief.text.Contains("全量工程状态接管包") && brief.charCount > 100, "handoff brief must compile full-state takeover header & metrics");
             Console.WriteLine("  [PASS] TelemetryScanner collected {0} sessions and built redacted handoff brief", snap.sessions.Count);
 
             // 4. LocalWebServer HTTP auth + snapshot + preview integration test

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace AgentDock
@@ -23,12 +24,23 @@ namespace AgentDock
             public long fileLength;
             public long lastWriteTicks;
             public SessionSummary summary;
+            public List<SessionMessage> fullMessages;
             public List<TokenEvent> tokenEvents;
         }
 
         private static readonly object CacheLock = new object();
         private static readonly Dictionary<string, ParsedSessionFile> FileCache = new Dictionary<string, ParsedSessionFile>();
+        private static readonly Dictionary<string, ParsedSessionFile> SessionById = new Dictionary<string, ParsedSessionFile>();
         private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        private static readonly Regex JsonFilePathRegex = new Regex(
+            "\"(?:Path|file_path|TargetFile|target_file)\"\\s*:\\s*\"([^\"]{3,260})\"",
+            RegexOptions.Compiled
+        );
+        private static readonly Regex CodexPatchFileRegex = new Regex(
+            "\\*\\*\\* (?:Update|Add|Delete) File:\\s*([^\\r\\n]{2,240})",
+            RegexOptions.Compiled
+        );
 
         private static long ToUnixMs(DateTime dtUtc)
         {
@@ -53,14 +65,8 @@ namespace AgentDock
         private static long ToLong(object obj)
         {
             if (obj == null) return 0;
-            try
-            {
-                return Convert.ToInt64(obj);
-            }
-            catch
-            {
-                return 0;
-            }
+            try { return Convert.ToInt64(obj); }
+            catch { return 0; }
         }
 
         private static Dictionary<string, object> AsDict(object obj)
@@ -83,8 +89,11 @@ namespace AgentDock
             int end = raw.IndexOf("</USER_REQUEST>");
             if (start >= 0 && end > start)
             {
-                string inner = raw.Substring(start + 14, end - (start + 14)).Trim();
-                return inner;
+                return raw.Substring(start + 14, end - (start + 14)).Trim();
+            }
+            if (raw.Contains("<SYSTEM_MESSAGE>") && start < 0)
+            {
+                return "";
             }
             return raw.Trim();
         }
@@ -93,16 +102,130 @@ namespace AgentDock
         {
             if (string.IsNullOrEmpty(raw)) return "未命名会话";
             string singleLine = raw.Replace("\r", " ").Replace("\n", " ").Trim();
-            if (singleLine.Length > 48) singleLine = singleLine.Substring(0, 48) + "...";
+            if (singleLine.Length > 52) singleLine = singleLine.Substring(0, 52) + "...";
             return Redactor.Redact(singleLine).text;
         }
 
-        private static string TruncateMessage(string raw)
+        private static string CleanFullTurnText(string raw, int maxLen)
         {
             if (string.IsNullOrEmpty(raw)) return "";
             string clean = raw.Trim();
-            if (clean.Length > 700) clean = clean.Substring(0, 700) + "...";
+            if (clean.Length > maxLen) clean = clean.Substring(0, maxLen) + "\n... [长消息已适度裁剪]";
             return Redactor.Redact(clean).text;
+        }
+
+        private static void HarvestTouchedFilesFromLine(string rawLine, List<string> targetList, HashSet<string> seen)
+        {
+            if (string.IsNullOrEmpty(rawLine) || targetList.Count >= 28) return;
+
+            if (rawLine.Contains("Path\"") || rawLine.Contains("file_path\"") || rawLine.Contains("TargetFile\"") || rawLine.Contains("target_file\""))
+            {
+                MatchCollection mc = JsonFilePathRegex.Matches(rawLine);
+                for (int i = 0; i < mc.Count && targetList.Count < 28; i++)
+                {
+                    string p = mc[i].Groups[1].Value.Replace("\\\\", "\\").Trim();
+                    AddCleanPathIfCodeFile(p, targetList, seen);
+                }
+            }
+
+            if (rawLine.Contains("*** "))
+            {
+                MatchCollection mc2 = CodexPatchFileRegex.Matches(rawLine);
+                for (int i = 0; i < mc2.Count && targetList.Count < 28; i++)
+                {
+                    string p = mc2[i].Groups[1].Value.Replace("\\\\", "\\").Trim();
+                    AddCleanPathIfCodeFile(p, targetList, seen);
+                }
+            }
+        }
+
+        private static void AddCleanPathIfCodeFile(string path, List<string> targetList, HashSet<string> seen)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            // Ignore internal scratch/brain logs so only real project files are listed
+            if (path.IndexOf("\\.gemini\\antigravity\\brain\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.IndexOf("/.gemini/antigravity/brain/", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) return;
+
+            string norm = Redactor.Redact(path).text;
+            if (seen.Add(norm))
+            {
+                targetList.Add(norm);
+            }
+        }
+
+        private static void BuildSessionMilestonesAndPreview(SessionSummary s, List<SessionMessage> allMsgs)
+        {
+            s.messageCount = allMsgs.Count;
+            List<string> milestones = new List<string>();
+            HashSet<string> seenM = new HashSet<string>();
+
+            for (int i = 0; i < allMsgs.Count; i++)
+            {
+                if (allMsgs[i].role != "user") continue;
+                string oneLine = (allMsgs[i].text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                if (oneLine.Length < 2) continue;
+                if (oneLine.Length > 180) oneLine = oneLine.Substring(0, 180) + "...";
+                if (seenM.Add(oneLine))
+                {
+                    milestones.Add(oneLine);
+                }
+            }
+
+            // Keep initial mission (#1-#2) + latest steering instructions (up to 16 total)
+            if (milestones.Count > 16)
+            {
+                List<string> compact = new List<string>();
+                compact.Add(milestones[0]);
+                compact.Add(milestones[1]);
+                for (int i = milestones.Count - 14; i < milestones.Count; i++)
+                {
+                    compact.Add(milestones[i]);
+                }
+                milestones = compact;
+            }
+            s.keyMilestones = milestones;
+
+            // Filter out tiny status-ping filler messages for the UI preview list while preserving substantive turns
+            List<SessionMessage> substantive = FilterSubstantiveTurns(allMsgs, 8, 900);
+            s.recentMessages = substantive;
+            if (substantive.Count > 0)
+            {
+                s.preview = substantive[substantive.Count - 1].text;
+            }
+        }
+
+        private static List<SessionMessage> FilterSubstantiveTurns(List<SessionMessage> allMsgs, int maxTurns, int perTurnMaxChars)
+        {
+            List<SessionMessage> filtered = new List<SessionMessage>();
+            for (int i = 0; i < allMsgs.Count; i++)
+            {
+                SessionMessage m = allMsgs[i];
+                string t = (m.text ?? "").Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+
+                // Skip short progress pings from assistant unless it is the very last message
+                bool isLast = (i == allMsgs.Count - 1);
+                if (!isLast && m.role == "assistant" && t.Length < 36 &&
+                    (t.Contains("稍等") || t.Contains("马上") || t.Contains("正在") || t.Contains("几秒后")))
+                {
+                    continue;
+                }
+
+                string clipped = t.Length > perTurnMaxChars ? t.Substring(0, perTurnMaxChars) + "\n..." : t;
+                filtered.Add(new SessionMessage
+                {
+                    role = m.role,
+                    text = clipped,
+                    timestamp = m.timestamp
+                });
+            }
+
+            if (filtered.Count > maxTurns)
+            {
+                return filtered.GetRange(filtered.Count - maxTurns, maxTurns);
+            }
+            return filtered;
         }
 
         private static List<FileInfo> FindRecentFiles(string rootDir, string pattern, int maxFiles)
@@ -120,9 +243,7 @@ namespace AgentDock
                         FileInfo fi = new FileInfo(paths[i]);
                         if (fi.Length > 0) list.Add(fi);
                     }
-                    catch
-                    {
-                    }
+                    catch { }
                 }
                 list.Sort(delegate(FileInfo a, FileInfo b)
                 {
@@ -133,9 +254,7 @@ namespace AgentDock
                     list.RemoveRange(maxFiles, list.Count - maxFiles);
                 }
             }
-            catch
-            {
-            }
+            catch { }
             return list;
         }
 
@@ -150,6 +269,10 @@ namespace AgentDock
                 ParsedSessionFile cached;
                 if (FileCache.TryGetValue(key, out cached) && cached.fileLength == len && cached.lastWriteTicks == ticks)
                 {
+                    if (cached.summary != null && !string.IsNullOrEmpty(cached.summary.id))
+                    {
+                        SessionById[cached.summary.id] = cached;
+                    }
                     return cached;
                 }
             }
@@ -161,6 +284,10 @@ namespace AgentDock
             lock (CacheLock)
             {
                 FileCache[key] = fresh;
+                if (fresh.summary != null && !string.IsNullOrEmpty(fresh.summary.id))
+                {
+                    SessionById[fresh.summary.id] = fresh;
+                }
             }
             return fresh;
         }
@@ -181,6 +308,7 @@ namespace AgentDock
             JavaScriptSerializer js = new JavaScriptSerializer();
             js.MaxJsonLength = int.MaxValue;
             List<SessionMessage> allMsgs = new List<SessionMessage>();
+            HashSet<string> seenFiles = new HashSet<string>();
 
             using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
             {
@@ -188,6 +316,8 @@ namespace AgentDock
                 while ((line = sr.ReadLine()) != null)
                 {
                     if (string.IsNullOrEmpty(line)) continue;
+                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+
                     if (!line.Contains("\"USER_INPUT\"") && !line.Contains("\"PLANNER_RESPONSE\"")) continue;
                     try
                     {
@@ -213,7 +343,7 @@ namespace AgentDock
                             if (!string.IsNullOrEmpty(text))
                             {
                                 if (string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(text);
-                                allMsgs.Add(new SessionMessage { role = "user", text = TruncateMessage(text), timestamp = created ?? "" });
+                                allMsgs.Add(new SessionMessage { role = "user", text = CleanFullTurnText(text, 2800), timestamp = created ?? "" });
                             }
                         }
                         else if (t == "PLANNER_RESPONSE")
@@ -237,29 +367,16 @@ namespace AgentDock
                             string content = AsStr(row, "content");
                             if (!string.IsNullOrEmpty(content))
                             {
-                                allMsgs.Add(new SessionMessage { role = "assistant", text = TruncateMessage(content), timestamp = created ?? "" });
+                                allMsgs.Add(new SessionMessage { role = "assistant", text = CleanFullTurnText(content, 3200), timestamp = created ?? "" });
                             }
                         }
                     }
-                    catch
-                    {
-                    }
+                    catch { }
                 }
             }
 
-            s.messageCount = allMsgs.Count;
-            if (allMsgs.Count > 6)
-            {
-                s.recentMessages = allMsgs.GetRange(allMsgs.Count - 6, 6);
-            }
-            else
-            {
-                s.recentMessages = allMsgs;
-            }
-            if (allMsgs.Count > 0)
-            {
-                s.preview = allMsgs[allMsgs.Count - 1].text;
-            }
+            pf.fullMessages = allMsgs;
+            BuildSessionMilestonesAndPreview(s, allMsgs);
             if (string.IsNullOrEmpty(s.title)) s.title = "Antigravity 会话";
             pf.summary = s;
             return pf;
@@ -309,6 +426,7 @@ namespace AgentDock
             JavaScriptSerializer js = new JavaScriptSerializer();
             js.MaxJsonLength = int.MaxValue;
             List<SessionMessage> allMsgs = new List<SessionMessage>();
+            HashSet<string> seenFiles = new HashSet<string>();
 
             using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
             {
@@ -316,6 +434,8 @@ namespace AgentDock
                 while ((line = sr.ReadLine()) != null)
                 {
                     if (string.IsNullOrEmpty(line)) continue;
+                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+
                     if (!line.Contains("\"assistant\"") && !line.Contains("\"user\"") && !line.Contains("\"custom-title\"")) continue;
                     try
                     {
@@ -353,7 +473,7 @@ namespace AgentDock
                             if (!string.IsNullOrEmpty(text))
                             {
                                 if (string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(text);
-                                allMsgs.Add(new SessionMessage { role = "user", text = TruncateMessage(text), timestamp = ts ?? "" });
+                                allMsgs.Add(new SessionMessage { role = "user", text = CleanFullTurnText(text, 2800), timestamp = ts ?? "" });
                             }
                         }
                         else if (t == "assistant")
@@ -384,22 +504,80 @@ namespace AgentDock
                             string text = ExtractClaudeContent(msg.ContainsKey("content") ? msg["content"] : null);
                             if (!string.IsNullOrEmpty(text))
                             {
-                                allMsgs.Add(new SessionMessage { role = "assistant", text = TruncateMessage(text), timestamp = ts ?? "" });
+                                allMsgs.Add(new SessionMessage { role = "assistant", text = CleanFullTurnText(text, 3200), timestamp = ts ?? "" });
                             }
                         }
                     }
-                    catch
-                    {
-                    }
+                    catch { }
                 }
             }
 
-            s.messageCount = allMsgs.Count;
-            s.recentMessages = allMsgs.Count > 6 ? allMsgs.GetRange(allMsgs.Count - 6, 6) : allMsgs;
-            if (allMsgs.Count > 0) s.preview = allMsgs[allMsgs.Count - 1].text;
-            if (string.IsNullOrEmpty(s.title)) s.title = "Claude Code 会话";
+            pf.fullMessages = allMsgs;
+            BuildSessionMilestonesAndPreview(s, allMsgs);
+            if (IsDeepSeekModel(s.model))
+            {
+                s.engine = "deepseek";
+                s.id = "deepseek:" + Path.GetFileNameWithoutExtension(fi.Name);
+                if (string.IsNullOrEmpty(s.title)) s.title = "DeepSeek 会话";
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(s.title)) s.title = "Claude Code 会话";
+            }
             pf.summary = s;
             return pf;
+        }
+
+        public static bool IsDeepSeekModel(string modelName)
+        {
+            if (string.IsNullOrEmpty(modelName)) return false;
+            return modelName.IndexOf("deepseek", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static List<ParsedSessionFile> SplitClaudeAndDeepSeekEvents(List<ParsedSessionFile> rawClaudeFiles, bool wantDeepSeek)
+        {
+            List<ParsedSessionFile> result = new List<ParsedSessionFile>();
+            for (int i = 0; i < rawClaudeFiles.Count; i++)
+            {
+                ParsedSessionFile src = rawClaudeFiles[i];
+                List<TokenEvent> matchedEvents = new List<TokenEvent>();
+                string lastMatchedModel = "";
+                for (int j = 0; j < src.tokenEvents.Count; j++)
+                {
+                    TokenEvent ev = src.tokenEvents[j];
+                    if (IsDeepSeekModel(ev.model) == wantDeepSeek)
+                    {
+                        matchedEvents.Add(ev);
+                        if (!string.IsNullOrEmpty(ev.model)) lastMatchedModel = ev.model;
+                    }
+                }
+                bool summaryMatches = (src.summary.engine == "deepseek") == wantDeepSeek;
+                if (matchedEvents.Count > 0 || summaryMatches)
+                {
+                    ParsedSessionFile slice = new ParsedSessionFile();
+                    slice.fileLength = src.fileLength;
+                    slice.lastWriteTicks = src.lastWriteTicks;
+                    slice.tokenEvents = matchedEvents;
+                    slice.fullMessages = src.fullMessages;
+                    SessionSummary copySum = new SessionSummary();
+                    copySum.id = src.summary.id;
+                    copySum.engine = wantDeepSeek ? "deepseek" : "claude";
+                    copySum.title = src.summary.title;
+                    copySum.cwd = src.summary.cwd;
+                    copySum.model = !string.IsNullOrEmpty(lastMatchedModel) ? lastMatchedModel : src.summary.model;
+                    copySum.updatedIso = src.summary.updatedIso;
+                    copySum.updatedUnixMs = src.summary.updatedUnixMs;
+                    copySum.messageCount = src.summary.messageCount;
+                    copySum.totalTokens = src.summary.totalTokens;
+                    copySum.preview = src.summary.preview;
+                    copySum.touchedFiles = src.summary.touchedFiles;
+                    copySum.keyMilestones = src.summary.keyMilestones;
+                    copySum.recentMessages = src.summary.recentMessages;
+                    slice.summary = copySum;
+                    result.Add(slice);
+                }
+            }
+            return result;
         }
 
         private static string ExtractCodexContent(object contentObj)
@@ -437,6 +615,7 @@ namespace AgentDock
             JavaScriptSerializer js = new JavaScriptSerializer();
             js.MaxJsonLength = int.MaxValue;
             List<SessionMessage> allMsgs = new List<SessionMessage>();
+            HashSet<string> seenFiles = new HashSet<string>();
 
             using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
             {
@@ -444,6 +623,8 @@ namespace AgentDock
                 while ((line = sr.ReadLine()) != null)
                 {
                     if (string.IsNullOrEmpty(line)) continue;
+                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+
                     if (!line.Contains("\"token_usage_record\"") && !line.Contains("\"response_item\"") && !line.Contains("\"session_meta\"") && !line.Contains("\"turn_context\"")) continue;
                     try
                     {
@@ -511,20 +692,17 @@ namespace AgentDock
                                 if (!string.IsNullOrEmpty(txt) && !txt.StartsWith("# AGENTS.md"))
                                 {
                                     if (role == "user" && string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(txt);
-                                    allMsgs.Add(new SessionMessage { role = role, text = TruncateMessage(txt), timestamp = ts ?? "" });
+                                    allMsgs.Add(new SessionMessage { role = role, text = CleanFullTurnText(txt, 3000), timestamp = ts ?? "" });
                                 }
                             }
                         }
                     }
-                    catch
-                    {
-                    }
+                    catch { }
                 }
             }
 
-            s.messageCount = allMsgs.Count;
-            s.recentMessages = allMsgs.Count > 6 ? allMsgs.GetRange(allMsgs.Count - 6, 6) : allMsgs;
-            if (allMsgs.Count > 0) s.preview = allMsgs[allMsgs.Count - 1].text;
+            pf.fullMessages = allMsgs;
+            BuildSessionMilestonesAndPreview(s, allMsgs);
             if (string.IsNullOrEmpty(s.title)) s.title = "Codex 会话";
             pf.summary = s;
             return pf;
@@ -570,8 +748,8 @@ namespace AgentDock
             for (int i = 0; i < parsedFiles.Count; i++)
             {
                 ParsedSessionFile pf = parsedFiles[i];
-                if (pf.summary.updatedUnixMs >= todayMs) t.sessionsToday++;
-                if (pf.summary.updatedUnixMs > latestActivityMs)
+                if (pf.summary.updatedUnixMs >= todayMs && pf.tokenEvents.Count > 0) t.sessionsToday++;
+                if (pf.summary.updatedUnixMs > latestActivityMs && pf.tokenEvents.Count > 0)
                 {
                     latestActivityMs = pf.summary.updatedUnixMs;
                     if (!string.IsNullOrEmpty(pf.summary.model)) t.activeModel = pf.summary.model;
@@ -634,12 +812,18 @@ namespace AgentDock
 
         public static DesktopSnapshot CollectSnapshot(AppSettings settings)
         {
+            AppSettings rawSettings = settings ?? new AppSettings();
             DesktopSnapshot snap = new DesktopSnapshot();
             snap.generatedAtMs = ToUnixMs(DateTime.UtcNow);
-            snap.settings = settings ?? new AppSettings();
-            snap.workspaceDir = snap.settings.workspaceDir;
+            snap.settings = SettingsStore.CreateSanitizedCopyForWeb(rawSettings);
+            snap.workspaceDir = rawSettings.workspaceDir;
             snap.startupEnabled = ShortcutHelper.StartupEnabled();
             snap.desktopShortcutExists = ShortcutHelper.DesktopShortcutExists();
+
+            string dsModeLabel;
+            string dsKey = SettingsStore.GetEffectiveDeepSeekKey(rawSettings, out dsModeLabel);
+            snap.deepseekKeyConfigured = !string.IsNullOrEmpty(dsKey);
+            snap.deepseekModeLabel = dsModeLabel;
 
             string branch;
             List<string> changedFiles;
@@ -653,9 +837,12 @@ namespace AgentDock
             List<ParsedSessionFile> agyParsed = new List<ParsedSessionFile>();
             for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript));
 
-            List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", 10);
-            List<ParsedSessionFile> claudeParsed = new List<ParsedSessionFile>();
-            for (int i = 0; i < claudeFiles.Count; i++) claudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
+            List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", 12);
+            List<ParsedSessionFile> rawClaudeParsed = new List<ParsedSessionFile>();
+            for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
+
+            List<ParsedSessionFile> claudeOnlyParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, false);
+            List<ParsedSessionFile> deepseekParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, true);
 
             List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", 8);
             List<ParsedSessionFile> codexParsed = new List<ParsedSessionFile>();
@@ -663,27 +850,48 @@ namespace AgentDock
 
             List<ParsedSessionFile> geminiParsed = new List<ParsedSessionFile>();
 
-            snap.engines.Add(BuildEngineTelemetry("agy", agyParsed, snap.settings));
-            snap.engines.Add(BuildEngineTelemetry("claude", claudeParsed, snap.settings));
-            snap.engines.Add(BuildEngineTelemetry("codex", codexParsed, snap.settings));
-            snap.engines.Add(BuildEngineTelemetry("gemini", geminiParsed, snap.settings));
+            snap.engines.Add(BuildEngineTelemetry("agy", agyParsed, rawSettings));
+            snap.engines.Add(BuildEngineTelemetry("claude", claudeOnlyParsed, rawSettings));
+            snap.engines.Add(BuildEngineTelemetry("codex", codexParsed, rawSettings));
+            snap.engines.Add(BuildEngineTelemetry("gemini", geminiParsed, rawSettings));
+
+            EngineTelemetry dsTel = BuildEngineTelemetry("deepseek", deepseekParsed, rawSettings);
+            ResolvedEngineBinary claudeCheck = CliResolver.ResolveEngine("claude");
+            if (string.IsNullOrEmpty(dsTel.activeModel))
+            {
+                dsTel.activeModel = (snap.deepseekKeyConfigured && claudeCheck.available)
+                    ? (rawSettings.deepseekModel ?? "deepseek-chat") + " · CLI 就绪"
+                    : "chat.deepseek.com · 网页直达";
+            }
+            snap.engines.Add(dsTel);
 
             List<SessionSummary> allSessions = new List<SessionSummary>();
-            for (int i = 0; i < agyParsed.Count && i < 4; i++) allSessions.Add(agyParsed[i].summary);
-            for (int i = 0; i < claudeParsed.Count && i < 4; i++) allSessions.Add(claudeParsed[i].summary);
-            for (int i = 0; i < codexParsed.Count && i < 4; i++) allSessions.Add(codexParsed[i].summary);
+            for (int i = 0; i < agyParsed.Count && i < 5; i++) allSessions.Add(agyParsed[i].summary);
+            for (int i = 0; i < rawClaudeParsed.Count && i < 5; i++) allSessions.Add(rawClaudeParsed[i].summary);
+            for (int i = 0; i < codexParsed.Count && i < 5; i++) allSessions.Add(codexParsed[i].summary);
 
             allSessions.Sort(delegate(SessionSummary a, SessionSummary b)
             {
                 return b.updatedUnixMs.CompareTo(a.updatedUnixMs);
             });
-            if (allSessions.Count > 12) allSessions.RemoveRange(12, allSessions.Count - 12);
+            if (allSessions.Count > 14) allSessions.RemoveRange(14, allSessions.Count - 14);
             snap.sessions = allSessions;
 
             return snap;
         }
 
         public static RedactionResult BuildHandoffBrief(DesktopSnapshot snap, string sessionId, bool includeGit, string userGoal)
+        {
+            return BuildHandoffBriefWithDepth(snap, sessionId, includeGit, userGoal, "standard");
+        }
+
+        // Compiles a comprehensive Full-State Engineering Takeover Pack so the receiving AI can seamlessly continue mid-task!
+        public static RedactionResult BuildHandoffBriefWithDepth(
+            DesktopSnapshot snap,
+            string sessionId,
+            bool includeGit,
+            string userGoal,
+            string depthMode)
         {
             SessionSummary target = null;
             if (snap != null && snap.sessions != null)
@@ -702,47 +910,146 @@ namespace AgentDock
                 }
             }
 
-            StringBuilder sb = new StringBuilder();
-            sb.AppendLine("# Cross-Agent 上下文交接简报 (AgentDock)");
+            int maxTurns = 14;
+            int perTurnChars = 2400;
+            int diffBudget = 3800;
+            if (depthMode == "compact")
+            {
+                maxTurns = 6;
+                perTurnChars = 900;
+                diffBudget = 1200;
+            }
+            else if (depthMode == "deep")
+            {
+                maxTurns = 28;
+                perTurnChars = 3200;
+                diffBudget = 9500;
+            }
+
+            List<SessionMessage> turnsToInclude = new List<SessionMessage>();
             if (target != null)
             {
-                sb.AppendLine("- 来源工具: " + target.engine + (string.IsNullOrEmpty(target.model) ? "" : " (" + target.model + ")"));
-                sb.AppendLine("- 会话主题: " + target.title);
-                if (!string.IsNullOrEmpty(target.cwd)) sb.AppendLine("- 工作目录: " + target.cwd);
-                sb.AppendLine();
-                sb.AppendLine("## 最近对话上下文");
-                for (int i = 0; i < target.recentMessages.Count; i++)
+                ParsedSessionFile cachedFull = null;
+                lock (CacheLock)
                 {
-                    SessionMessage m = target.recentMessages[i];
-                    sb.AppendLine("### [" + m.role.ToUpperInvariant() + "]");
+                    SessionById.TryGetValue(target.id ?? "", out cachedFull);
+                }
+                if (cachedFull != null && cachedFull.fullMessages != null && cachedFull.fullMessages.Count > 0)
+                {
+                    turnsToInclude = FilterSubstantiveTurns(cachedFull.fullMessages, maxTurns, perTurnChars);
+                }
+                else if (target.recentMessages != null)
+                {
+                    turnsToInclude = FilterSubstantiveTurns(target.recentMessages, maxTurns, perTurnChars);
+                }
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# AgentDock 全量工程状态接管包 (Full-State Session Takeover Pack)");
+            sb.AppendLine();
+            sb.AppendLine("> **接手须知**：前序 AI 工具因窗口切换/配额原因移交当前开发现场。请勿寒暄或重新询问背景，直接依据下方【任务演进脉络】、【已修改文件】、【Git Diff 现场】与【最近完整对话】核对本地代码后无缝继续执行！");
+            sb.AppendLine();
+
+            int milestoneCnt = 0;
+            int touchedCnt = 0;
+
+            if (target != null)
+            {
+                sb.AppendLine("## 1. 会话现场概览");
+                sb.AppendLine("- **前序引擎**: " + (target.engine ?? "").ToUpperInvariant() + (string.IsNullOrEmpty(target.model) ? "" : " (`" + target.model + "`)"));
+                sb.AppendLine("- **任务主题**: " + target.title);
+                sb.AppendLine("- **累计交互**: 共 " + target.messageCount + " 轮消息");
+                string effCwd = !string.IsNullOrEmpty(target.cwd) ? target.cwd : (snap != null ? snap.workspaceDir : "");
+                if (!string.IsNullOrEmpty(effCwd)) sb.AppendLine("- **工作区目录**: `" + effCwd + "`");
+                sb.AppendLine();
+
+                if (target.keyMilestones != null && target.keyMilestones.Count > 0)
+                {
+                    milestoneCnt = target.keyMilestones.Count;
+                    sb.AppendLine("## 2. 初始目标与历次关键指令脉络 (防失忆锚点)");
+                    for (int i = 0; i < target.keyMilestones.Count; i++)
+                    {
+                        string prefix = (i == 0) ? "**[初始需求]** " : string.Format("**[指令 #{0}]** ", i + 1);
+                        sb.AppendLine((i + 1).ToString() + ". " + prefix + target.keyMilestones[i]);
+                    }
+                    sb.AppendLine();
+                }
+
+                if (target.touchedFiles != null && target.touchedFiles.Count > 0)
+                {
+                    touchedCnt = target.touchedFiles.Count;
+                    sb.AppendLine("## 3. 本会话已触碰/修改的核心文件清单");
+                    for (int i = 0; i < target.touchedFiles.Count; i++)
+                    {
+                        sb.AppendLine("- `" + target.touchedFiles[i] + "`");
+                    }
+                    sb.AppendLine();
+                }
+            }
+
+            if (includeGit && snap != null)
+            {
+                string targetGitDir = (target != null && !string.IsNullOrEmpty(target.cwd) && Directory.Exists(target.cwd))
+                    ? target.cwd
+                    : snap.workspaceDir;
+
+                string branch = snap.gitBranch;
+                List<string> changed = snap.gitChangedFiles;
+                if (!string.IsNullOrEmpty(targetGitDir) && !string.Equals(targetGitDir, snap.workspaceDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    CliResolver.ReadGitWorkspaceSummary(targetGitDir, out branch, out changed);
+                }
+
+                if (changed != null && changed.Count > 0)
+                {
+                    sb.AppendLine("## 4. 当前工作区未提交 Git 状态与代码变更 (" + targetGitDir + ")");
+                    if (!string.IsNullOrEmpty(branch)) sb.AppendLine("- **当前分支**: `" + branch + "`");
+                    for (int i = 0; i < changed.Count; i++)
+                    {
+                        sb.AppendLine("- `" + changed[i] + "`");
+                    }
+                    string diffText = CliResolver.ReadGitDiffExcerpt(targetGitDir, diffBudget);
+                    if (!string.IsNullOrEmpty(diffText))
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("### 未提交关键 Diff 片段");
+                        sb.AppendLine("```diff");
+                        sb.AppendLine(diffText);
+                        sb.AppendLine("```");
+                    }
+                    sb.AppendLine();
+                }
+            }
+
+            if (turnsToInclude.Count > 0)
+            {
+                sb.AppendLine(string.Format("## 5. 最近 {0} 轮完整有效对话上下文", turnsToInclude.Count));
+                sb.AppendLine();
+                for (int i = 0; i < turnsToInclude.Count; i++)
+                {
+                    SessionMessage m = turnsToInclude[i];
+                    sb.AppendLine(string.Format("### [{0}]", m.role == "user" ? "USER" : "ASSISTANT"));
                     sb.AppendLine(m.text);
                     sb.AppendLine();
                 }
             }
 
-            if (includeGit && snap != null && snap.gitChangedFiles != null && snap.gitChangedFiles.Count > 0)
-            {
-                sb.AppendLine("## 当前工作区 Git 改动 (" + snap.workspaceDir + ")");
-                if (!string.IsNullOrEmpty(snap.gitBranch)) sb.AppendLine("- 分支: " + snap.gitBranch);
-                for (int i = 0; i < snap.gitChangedFiles.Count; i++)
-                {
-                    sb.AppendLine("- `" + snap.gitChangedFiles[i] + "`");
-                }
-                sb.AppendLine();
-            }
-
+            sb.AppendLine("## 6. 接手后立即执行任务");
             if (!string.IsNullOrWhiteSpace(userGoal))
             {
-                sb.AppendLine("## 接下来请你执行");
                 sb.AppendLine(userGoal.Trim());
             }
             else
             {
-                sb.AppendLine("## 接下来请你执行");
-                sb.AppendLine("请基于以上上下文继续推进当前工作，并先确认关键边界与改动方案。");
+                sb.AppendLine("1. 请先快速读取上方【已触碰文件清单】或未提交 Git 改动中的关键源码，确认当前落地状态；");
+                sb.AppendLine("2. 紧接最后一轮对话未完成的事项直接推进，不要重复已完成的工作。");
             }
 
-            return Redactor.Redact(sb.ToString());
+            RedactionResult redacted = Redactor.Redact(sb.ToString());
+            redacted.charCount = redacted.text != null ? redacted.text.Length : 0;
+            redacted.milestoneCount = milestoneCnt;
+            redacted.touchedFileCount = touchedCnt;
+            return redacted;
         }
     }
 }

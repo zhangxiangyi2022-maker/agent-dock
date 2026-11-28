@@ -57,9 +57,13 @@ const state = {
   selectedSessionId: '',
   targetEngine: 'claude',
   includeGit: true,
+  handoffDepth: 'standard',
   userGoal: '',
   briefText: '',
   redactionCount: 0,
+  charCount: 0,
+  milestoneCount: 0,
+  touchedFileCount: 0,
   showRawMarkdown: false,
   toast: '',
   toastTimer: null,
@@ -229,10 +233,14 @@ async function refreshHandoffPreview() {
       sessionId: state.selectedSessionId,
       includeGit: state.includeGit,
       userGoal: state.userGoal,
+      depth: state.handoffDepth,
     }),
   });
   state.briefText = data.text || '';
   state.redactionCount = data.count || 0;
+  state.charCount = data.charCount || state.briefText.length;
+  state.milestoneCount = data.milestoneCount || 0;
+  state.touchedFileCount = data.touchedFileCount || 0;
 }
 
 async function updateSettings(patch) {
@@ -596,7 +604,12 @@ function renderHandoffView(snap) {
             : snap.workspaceDir || '',
         })
       ),
-      el('span', { className: 'shield-pill' }, icon('shield', 12), `已自动脱敏 ${state.redactionCount} 处`)
+      el(
+        'span',
+        { className: 'shield-pill' },
+        icon('shield', 12),
+        `脉络 ${state.milestoneCount} · 文件 ${state.touchedFileCount} · ${(state.charCount / 1000).toFixed(1)}K 字 · 脱敏 ${state.redactionCount}`
+      )
     ),
     transcript,
     state.showRawMarkdown
@@ -635,11 +648,35 @@ function renderHandoffView(snap) {
             await refreshHandoffPreview();
             render();
           }),
+          el(
+            'div',
+            { className: 'seg-group', title: '选择工程现场接管包深度' },
+            el('button', {
+              type: 'button',
+              className: `seg-btn${state.handoffDepth === 'standard' ? ' active' : ''}`,
+              text: '标准接管',
+              onClick: async () => {
+                state.handoffDepth = 'standard';
+                await refreshHandoffPreview();
+                render();
+              },
+            }),
+            el('button', {
+              type: 'button',
+              className: `seg-btn${state.handoffDepth === 'deep' ? ' active' : ''}`,
+              text: '全量深潜',
+              onClick: async () => {
+                state.handoffDepth = 'deep';
+                await refreshHandoffPreview();
+                render();
+              },
+            })
+          ),
           el('button', {
             type: 'button',
             className: 'btn',
             style: 'height:26px;padding:0 9px;font-size:11.5px;',
-            text: state.showRawMarkdown ? '收起 Markdown' : '预览/编辑原文',
+            text: state.showRawMarkdown ? '收起接管单' : '预览全量接管单',
             onClick: () => {
               state.showRawMarkdown = !state.showRawMarkdown;
               render();
@@ -816,9 +853,55 @@ function renderSettingsView(snap) {
     })
   );
 
+  const dsKeyInput = el('input', {
+    type: 'password',
+    className: 'clean-input mono',
+    style: 'width:210px;',
+    placeholder: snap.deepseekKeyConfigured ? '已加密配置 (留空保存可切回网页版)' : '填入 DeepSeek API Key (选填)',
+  });
+  const dsModel = settings.deepseekModel === 'deepseek-reasoner' ? 'deepseek-reasoner' : 'deepseek-chat';
+  const dsModelSeg = el(
+    'div',
+    { className: 'seg-group' },
+    el('button', {
+      type: 'button',
+      className: `seg-btn${dsModel === 'deepseek-chat' ? ' active' : ''}`,
+      text: 'V3 (chat)',
+      onClick: () => void updateSettings({ deepseekModel: 'deepseek-chat' }),
+    }),
+    el('button', {
+      type: 'button',
+      className: `seg-btn${dsModel === 'deepseek-reasoner' ? ' active' : ''}`,
+      text: 'R1 (reasoner)',
+      onClick: () => void updateSettings({ deepseekModel: 'deepseek-reasoner' }),
+    })
+  );
+
   const panel = el(
     'div',
     { className: 'list-panel', glass: true, physKey: 'settings-panel' },
+    el(
+      'div',
+      { className: 'setting-row' },
+      el(
+        'div',
+        null,
+        el('div', { className: 'set-title', text: 'DeepSeek 双模兜底接入' }),
+        el('div', { className: 'set-desc', text: snap.deepseekModeLabel || '有 Key 时以 Claude Code 兼容终端启动；无 Key 时自动复制接管包并打开 chat.deepseek.com' })
+      ),
+      el(
+        'div',
+        { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;' },
+        dsModelSeg,
+        dsKeyInput,
+        el('button', {
+          type: 'button',
+          className: 'btn primary',
+          text: '保存',
+          onClick: () => void updateSettings({ deepseekApiKey: dsKeyInput.value }).then(() => showToast('DeepSeek 配置已更新')),
+        })
+      )
+    ),
     el(
       'div',
       { className: 'setting-row' },

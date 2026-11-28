@@ -348,8 +348,9 @@ namespace AgentDock
                         string sessionId = DictStr(body, "sessionId", "");
                         bool includeGit = DictBool(body, "includeGit", true);
                         string userGoal = DictStr(body, "userGoal", "");
+                        string depth = DictStr(body, "depth", "standard");
                         DesktopSnapshot snap = GetOrCollectSnapshot();
-                        RedactionResult rr = TelemetryScanner.BuildHandoffBrief(snap, sessionId, includeGit, userGoal);
+                        RedactionResult rr = TelemetryScanner.BuildHandoffBriefWithDepth(snap, sessionId, includeGit, userGoal, depth);
                         WriteJson(res, 200, rr);
                         return;
                     }
@@ -377,7 +378,7 @@ namespace AgentDock
                         if (action == "launch")
                         {
                             string msg;
-                            bool ok = CliResolver.LaunchInteractiveHandoff(targetEngine, _settings.workspaceDir, redacted.text, out msg);
+                            bool ok = CliResolver.LaunchInteractiveHandoffWithSettings(targetEngine, _settings.workspaceDir, redacted.text, _settings, out msg);
                             WriteJson(res, ok ? 200 : 400, new { ok = ok, message = msg });
                             return;
                         }
@@ -418,6 +419,19 @@ namespace AgentDock
                                 if (op >= 8 && op <= 98) _settings.glassOpacity = op;
                             }
                             catch { }
+                        }
+                        if (body.ContainsKey("deepseekModel"))
+                        {
+                            string dm = DictStr(body, "deepseekModel", "deepseek-chat");
+                            if (dm == "deepseek-chat" || dm == "deepseek-reasoner")
+                            {
+                                _settings.deepseekModel = dm;
+                            }
+                        }
+                        if (body.ContainsKey("deepseekApiKey"))
+                        {
+                            string rawDsKey = DictStr(body, "deepseekApiKey", "");
+                            SettingsStore.SetDeepSeekApiKey(_settings, rawDsKey);
                         }
                         if (body.ContainsKey("budgets5h") && body["budgets5h"] is Dictionary<string, object>)
                         {
