@@ -52,6 +52,11 @@ namespace AgentDock
         public event Action HideRequested;
         public event Action<int, int> PositionSaved;
 
+        public bool IsExpanded
+        {
+            get { return _expanded; }
+        }
+
         public WpfDockWindow(AppSettings settings, bool startExpanded)
         {
             Title = "AgentDock Bar";
@@ -185,6 +190,7 @@ namespace AgentDock
             toggleInner.Children.Add(_expandChevron);
 
             Button expandBtn = MakeSheerPillButton(toggleInner, new Thickness(9.5, 4.5, 8, 4.5), true);
+            expandBtn.ToolTip = "展开/收起控制中心 (全局快捷键 Alt+Shift+A)";
             expandBtn.Click += delegate(object s, RoutedEventArgs e)
             {
                 e.Handled = true;
@@ -559,12 +565,14 @@ namespace AgentDock
                 _islandEnginesPanel.Children.Add(item);
             }
 
-            // Dynamic Island Proactive Handoff Alert Pill when any engine >= 85% and another is idle!
+            // Dynamic Island Proactive Handoff Alert Pill when >= 85% OR burn-rate ETA <= 25 min!
             EngineTelemetry hotEng = null;
             EngineTelemetry coolBest = null;
             for (int i = 0; i < engines.Count; i++)
             {
-                if (engines[i].available && engines[i].quotaPercent >= 85 && (hotEng == null || engines[i].quotaPercent > hotEng.quotaPercent))
+                bool isHot = engines[i].quotaPercent >= 85
+                    || (engines[i].burnTokensPerMin >= 1000L && engines[i].etaMinutesLeft > 0 && engines[i].etaMinutesLeft <= 25);
+                if (engines[i].available && isHot && (hotEng == null || engines[i].quotaPercent > hotEng.quotaPercent))
                 {
                     hotEng = engines[i];
                 }
@@ -576,6 +584,7 @@ namespace AgentDock
             if (hotEng != null && coolBest != null && hotEng.id != coolBest.id)
             {
                 string bestTargetId = coolBest.id;
+                string paceNote = !string.IsNullOrEmpty(hotEng.paceLabel) ? (" · " + hotEng.paceLabel) : "";
                 Border alertPill = new Border
                 {
                     CornerRadius = new CornerRadius(6),
@@ -585,7 +594,7 @@ namespace AgentDock
                     BorderBrush = new SolidColorBrush(Color.FromArgb(165, 253, 224, 71)),
                     BorderThickness = new Thickness(0.8),
                     Cursor = Cursors.Hand,
-                    ToolTip = string.Format("{0} 已达 {1}%，点击一键无损切换至 {2} 接力", hotEng.shortName, hotEng.quotaPercent, coolBest.shortName),
+                    ToolTip = string.Format("{0} 已达 {1}%{2}，点击一键无损切换至 {3} 接力 (快捷键 Alt+Shift+A)", hotEng.shortName, hotEng.quotaPercent, paceNote, coolBest.shortName),
                     Child = new TextBlock
                     {
                         Text = "⚡ 切" + coolBest.shortName,
@@ -824,9 +833,13 @@ namespace AgentDock
                     ? Color.FromRgb(253, 224, 71)
                     : Colors.White)
             });
+            string rawRst = (eng.resetText ?? "").Replace("5h 窗口满血空闲", "满血").Replace(" 后重置", "");
+            string subPace = (!string.IsNullOrEmpty(eng.paceLabel) && eng.paceLabel != "5h 已满")
+                ? (string.IsNullOrEmpty(rawRst) ? eng.paceLabel : (eng.paceLabel + " · " + rawRst))
+                : rawRst;
             c2.Children.Add(new TextBlock
             {
-                Text = (eng.resetText ?? "").Replace("5h 窗口满血空闲", "满血").Replace(" 后重置", ""),
+                Text = subPace,
                 FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
@@ -880,16 +893,14 @@ namespace AgentDock
         }
 
         // Composites the sheer transparent glass element over a realistic blurred sky-blue desktop backdrop!
-        public static void SaveElementOverWallpaperPng(FrameworkElement el, string path, double pad)
+        public static BitmapSource RenderElementOverWallpaperBitmap(FrameworkElement el, double pad, double scale)
         {
-            if (string.IsNullOrEmpty(path)) return;
             el.InvalidateMeasure();
             el.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Size sz = el.DesiredSize;
             el.Arrange(new Rect(0, 0, sz.Width, sz.Height));
             el.UpdateLayout();
 
-            double scale = 1.6;
             double totalW = sz.Width + pad * 2;
             double totalH = sz.Height + pad * 2;
             int pw = Math.Max(1, (int)Math.Ceiling(totalW * scale));
@@ -908,7 +919,6 @@ namespace AgentDock
             using (DrawingContext dc = dv.RenderOpen())
             {
                 dc.DrawRectangle(skyBg, null, new Rect(0, 0, totalW * scale, totalH * scale));
-                // Simulated soft clouds behind the glass so real transparency is unmistakably visible!
                 RadialGradientBrush cloud1 = new RadialGradientBrush(Color.FromArgb(145, 255, 255, 255), Color.FromArgb(0, 255, 255, 255));
                 dc.DrawEllipse(cloud1, null, new Point(totalW * 0.28 * scale, totalH * 0.62 * scale), 150 * scale, 75 * scale);
                 RadialGradientBrush cloud2 = new RadialGradientBrush(Color.FromArgb(125, 255, 255, 255), Color.FromArgb(0, 255, 255, 255));
@@ -919,9 +929,15 @@ namespace AgentDock
             }
             RenderTargetBitmap rtb = new RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
             rtb.Render(dv);
+            return rtb;
+        }
 
+        public static void SaveElementOverWallpaperPng(FrameworkElement el, string path, double pad)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            BitmapSource bmp = RenderElementOverWallpaperBitmap(el, pad, 1.6);
             PngBitmapEncoder enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(rtb));
+            enc.Frames.Add(BitmapFrame.Create(bmp));
             string dir = System.IO.Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
             using (System.IO.FileStream fs = System.IO.File.Create(path))

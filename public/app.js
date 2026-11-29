@@ -963,7 +963,7 @@ function renderEnginesView(snap) {
             'div',
             { className: 'er-meter-foot' },
             el('span', { text: `今日 ${eng.sessionsToday} 会话 · 历史累计 ${fmtTokens(engAllTimeGross)} (${eng.allTimeSessions || 0} 场)` }),
-            el('span', { text: eng.resetText || '5h 窗口满血空闲' })
+            el('span', { text: `${eng.paceLabel ? `${eng.paceLabel} · ` : ''}${eng.resetText || '5h 窗口满血空闲'}` })
           )
         ),
         el(

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -9,12 +10,64 @@ namespace AgentDock
 {
     public class TrayAppContext : ApplicationContext
     {
+        private class HotkeyMessageWindow : NativeWindow, IDisposable
+        {
+            private const int WM_HOTKEY = 0x0312;
+            private const uint MOD_ALT = 0x0001;
+            private const uint MOD_SHIFT = 0x0004;
+            private const uint VK_A = 0x41;
+            private const int HOTKEY_ID = 0xAD01;
+
+            [DllImport("user32.dll")]
+            private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+            [DllImport("user32.dll")]
+            private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+            private readonly Action _onPressed;
+            private bool _registered;
+
+            public HotkeyMessageWindow(Action onPressed)
+            {
+                _onPressed = onPressed;
+                CreateParams cp = new CreateParams();
+                cp.Parent = new IntPtr(-3); // HWND_MESSAGE
+                CreateHandle(cp);
+                try { _registered = RegisterHotKey(Handle, HOTKEY_ID, MOD_ALT | MOD_SHIFT, VK_A); }
+                catch { _registered = false; }
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID && _onPressed != null)
+                {
+                    _onPressed();
+                }
+                base.WndProc(ref m);
+            }
+
+            public void Dispose()
+            {
+                try
+                {
+                    if (_registered && Handle != IntPtr.Zero)
+                    {
+                        UnregisterHotKey(Handle, HOTKEY_ID);
+                        _registered = false;
+                    }
+                    if (Handle != IntPtr.Zero) DestroyHandle();
+                }
+                catch { }
+            }
+        }
+
         private readonly AppSettings _settings;
         private readonly WpfDockWindow _dockWindow;
         private WpfStudioWindow _studioWindow;
         private readonly LocalWebServer _webServer;
         private readonly NotifyIcon _trayIcon;
         private readonly Icon _programIcon;
+        private readonly HotkeyMessageWindow _hotkeyWindow;
         private readonly System.Windows.Forms.Timer _refreshTimer;
         private readonly EventWaitHandle _wakeEvent;
         private readonly ToolStripMenuItem _toggleDockItem;
@@ -81,12 +134,21 @@ namespace AgentDock
             );
 
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("展开桌面灵动岛控制中心", null, delegate
+            menu.Items.Add("展开桌面灵动岛控制中心 (Alt+Shift+A)", null, delegate
             {
                 _settings.dockVisible = true;
                 SettingsStore.Save(_settings);
                 _dockWindow.SetExpanded(true);
                 SyncDockVisibility();
+            });
+            _hotkeyWindow = new HotkeyMessageWindow(delegate
+            {
+                if (_exiting) return;
+                try
+                {
+                    _dockWindow.Dispatcher.BeginInvoke((Action)ToggleGlobalSummon);
+                }
+                catch { }
             });
             menu.Items.Add("打开透明桌面主界面 (Native Crystal)", null, delegate { OpenDashboard(); });
             menu.Items.Add("在浏览器打开 Web 版", null, delegate { OpenBrowserWebDashboard(); });
@@ -352,10 +414,26 @@ namespace AgentDock
             }
         }
 
+        private void ToggleGlobalSummon()
+        {
+            if (!_settings.dockVisible || !_dockWindow.IsVisible || !_dockWindow.IsExpanded)
+            {
+                _settings.dockVisible = true;
+                SettingsStore.Save(_settings);
+                _dockWindow.SetExpanded(true);
+                SyncDockVisibility();
+            }
+            else
+            {
+                _dockWindow.SetExpanded(false);
+            }
+        }
+
         private void ExitApplication()
         {
             _exiting = true;
             try { _refreshTimer.Stop(); } catch { }
+            try { if (_hotkeyWindow != null) _hotkeyWindow.Dispose(); } catch { }
             try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
             try { if (_studioWindow != null) _studioWindow.Hide(); } catch { }
             try { _dockWindow.Close(); } catch { }

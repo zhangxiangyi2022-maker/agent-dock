@@ -3,8 +3,10 @@ param(
     [switch]$Minimized,
     [switch]$Dock,
     [switch]$Mcp,
+    [switch]$InstallPlugins,
     [string]$RenderDockPreview = "",
-    [string]$RenderFlyoutPreview = ""
+    [string]$RenderFlyoutPreview = "",
+    [string]$RenderShowcase = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,6 +60,7 @@ if ($SelfTest) { $cliArgs.Add("--self-test") }
 if ($Minimized) { $cliArgs.Add("--minimized") }
 if ($Dock) { $cliArgs.Add("--dock") }
 if ($Mcp) { $cliArgs.Add("--mcp") }
+if ($InstallPlugins) { $cliArgs.Add("--install-plugins") }
 if (-not [string]::IsNullOrEmpty($RenderDockPreview)) {
     $cliArgs.Add("--render-dock-preview")
     $cliArgs.Add($RenderDockPreview)
@@ -65,6 +68,10 @@ if (-not [string]::IsNullOrEmpty($RenderDockPreview)) {
 if (-not [string]::IsNullOrEmpty($RenderFlyoutPreview)) {
     $cliArgs.Add("--render-flyout-preview")
     $cliArgs.Add($RenderFlyoutPreview)
+}
+if (-not [string]::IsNullOrEmpty($RenderShowcase)) {
+    $cliArgs.Add("--render-showcase")
+    $cliArgs.Add($RenderShowcase)
 }
 
 $logDir = Join-Path $env:LOCALAPPDATA "AgentDock"

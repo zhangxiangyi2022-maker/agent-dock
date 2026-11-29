@@ -30,6 +30,9 @@ namespace AgentDock
         public int quotaPercent { get; set; }
         public int resetSecondsLeft { get; set; }
         public string resetText { get; set; }
+        public long burnTokensPerMin { get; set; }
+        public int etaMinutesLeft { get; set; }
+        public string paceLabel { get; set; }
         public string lastActiveIso { get; set; }
         public string statusLabel { get; set; }
     }

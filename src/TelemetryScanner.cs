@@ -23,6 +23,8 @@ namespace AgentDock
         {
             public long fileLength;
             public long lastWriteTicks;
+            public bool isFastPartial;
+            public string filePath;
             public SessionSummary summary;
             public List<SessionMessage> fullMessages;
             public List<TokenEvent> tokenEvents;
@@ -30,6 +32,7 @@ namespace AgentDock
 
         private static readonly object CacheLock = new object();
         private static readonly Dictionary<string, ParsedSessionFile> FileCache = new Dictionary<string, ParsedSessionFile>();
+        private static readonly Dictionary<string, ParsedSessionFile> FastFileCache = new Dictionary<string, ParsedSessionFile>();
         private static readonly Dictionary<string, ParsedSessionFile> SessionById = new Dictionary<string, ParsedSessionFile>();
         private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -343,9 +346,19 @@ namespace AgentDock
 
         private static ParsedSessionFile GetOrParseFile(FileInfo fi, Func<FileInfo, ParsedSessionFile> parser)
         {
+            return GetOrParseFile(fi, parser, null, false);
+        }
+
+        private static ParsedSessionFile GetOrParseFile(
+            FileInfo fi,
+            Func<FileInfo, ParsedSessionFile> fullParser,
+            Func<FileInfo, ParsedSessionFile> fastParser,
+            bool allowFastPartial)
+        {
             string key = fi.FullName;
             long len = fi.Length;
             long ticks = fi.LastWriteTimeUtc.Ticks;
+            bool useFast = allowFastPartial && fastParser != null && len > 512L * 1024L;
 
             lock (CacheLock)
             {
@@ -358,21 +371,86 @@ namespace AgentDock
                     }
                     return cached;
                 }
+                if (useFast && FastFileCache.TryGetValue(key, out cached) && cached.fileLength == len && cached.lastWriteTicks == ticks)
+                {
+                    if (cached.summary != null && !string.IsNullOrEmpty(cached.summary.id))
+                    {
+                        SessionById[cached.summary.id] = cached;
+                    }
+                    return cached;
+                }
             }
 
-            ParsedSessionFile fresh = parser(fi);
+            ParsedSessionFile fresh = useFast ? fastParser(fi) : fullParser(fi);
             fresh.fileLength = len;
             fresh.lastWriteTicks = ticks;
+            fresh.isFastPartial = useFast;
+            fresh.filePath = key;
 
             lock (CacheLock)
             {
-                FileCache[key] = fresh;
+                if (useFast)
+                {
+                    FastFileCache[key] = fresh;
+                }
+                else
+                {
+                    FileCache[key] = fresh;
+                }
                 if (fresh.summary != null && !string.IsNullOrEmpty(fresh.summary.id))
                 {
                     SessionById[fresh.summary.id] = fresh;
                 }
             }
             return fresh;
+        }
+
+        // Shared bounded Head+Tail reader for huge (>6MB) JSONL logs so cold MCP search stays under 2 seconds
+        private static void ReadHeadAndTailLines(FileInfo fi, int headBytes, int tailBytes, Action<string> onLine)
+        {
+            using (FileStream fs = new FileStream(fi.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                long totalLen = fs.Length;
+                int headReadCap = (int)Math.Min(headBytes, totalLen);
+                byte[] buf = new byte[headReadCap];
+                int got = 0;
+                while (got < headReadCap)
+                {
+                    int n = fs.Read(buf, got, headReadCap - got);
+                    if (n <= 0) break;
+                    got += n;
+                }
+                int headEnd = got;
+                if (totalLen > headReadCap)
+                {
+                    int lastNl = Array.LastIndexOf(buf, (byte)'\n', Math.Max(0, got - 1));
+                    if (lastNl > 0) headEnd = lastNl + 1;
+                }
+                string headText = Encoding.UTF8.GetString(buf, 0, headEnd);
+                using (StringReader srHead = new StringReader(headText))
+                {
+                    string hLine;
+                    while ((hLine = srHead.ReadLine()) != null)
+                    {
+                        if (!string.IsNullOrEmpty(hLine)) onLine(hLine);
+                    }
+                }
+
+                if (totalLen > headEnd)
+                {
+                    long tailStart = Math.Max(headEnd, totalLen - tailBytes);
+                    fs.Seek(tailStart, SeekOrigin.Begin);
+                    using (StreamReader srTail = new StreamReader(fs, Encoding.UTF8, true, 131072, true))
+                    {
+                        if (tailStart > headEnd) srTail.ReadLine(); // drop split leading line
+                        string tLine;
+                        while ((tLine = srTail.ReadLine()) != null)
+                        {
+                            if (!string.IsNullOrEmpty(tLine)) onLine(tLine);
+                        }
+                    }
+                }
+            }
         }
 
         private static ParsedSessionFile ParseAgyTranscript(FileInfo fi)
@@ -668,6 +746,161 @@ namespace AgentDock
 
         private static ParsedSessionFile ParseClaudeSession(FileInfo fi)
         {
+            return ParseClaudeSessionCore(fi, false);
+        }
+
+        private static ParsedSessionFile ParseClaudeSessionFast(FileInfo fi)
+        {
+            return ParseClaudeSessionCore(fi, true);
+        }
+
+        private static void ProcessClaudeJsonlLine(
+            string line,
+            FileInfo fi,
+            ParsedSessionFile pf,
+            SessionSummary s,
+            List<SessionMessage> allMsgs,
+            HashSet<string> seenFiles,
+            JavaScriptSerializer js)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+
+            if (!line.Contains("\"assistant\"") && !line.Contains("\"user\"") && !line.Contains("\"custom-title\"")) return;
+            // For oversized lines (>96KB, e.g. giant base64 screenshots or megabyte tool dumps), bypass full JSON AST deserialization
+            if (line.Length > 98304)
+            {
+                if (line.Contains("\"assistant\"") && line.Contains("\"usage\""))
+                {
+                    string head = line.Substring(0, Math.Min(2048, line.Length));
+                    string tail = line.Length > 4096 ? line.Substring(line.Length - 4096) : line;
+                    string probe = head + "\n" + tail;
+
+                    DateTime dtFastUtc = fi.LastWriteTimeUtc;
+                    Match mTs = JsonTsRegex.Match(probe);
+                    bool hasFastTime = mTs.Success && TryParseIsoUtc(mTs.Groups[1].Value, out dtFastUtc);
+                    if (hasFastTime)
+                    {
+                        long ms = ToUnixMs(dtFastUtc);
+                        if (ms > s.updatedUnixMs)
+                        {
+                            s.updatedUnixMs = ms;
+                            s.updatedIso = dtFastUtc.ToString("o");
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(s.cwd))
+                    {
+                        Match mCwd = JsonCwdRegex.Match(head);
+                        if (mCwd.Success) s.cwd = mCwd.Groups[1].Value.Replace("\\\\", "\\");
+                    }
+                    string mod = "";
+                    Match mMod = JsonModelRegex.Match(probe);
+                    if (mMod.Success) { mod = mMod.Groups[1].Value; s.model = mod; }
+
+                    long fInp = 0;
+                    long fCache = 0;
+                    long fOut = 0;
+                    Match m1 = ClaudeInpRegex.Match(tail);
+                    if (m1.Success) long.TryParse(m1.Groups[1].Value, out fInp);
+                    Match m2 = ClaudeCacheCreateRegex.Match(tail);
+                    if (m2.Success) { long cc = 0; long.TryParse(m2.Groups[1].Value, out cc); fInp += cc; }
+                    Match m3 = ClaudeCacheReadRegex.Match(tail);
+                    if (m3.Success) long.TryParse(m3.Groups[1].Value, out fCache);
+                    Match m4 = ClaudeOutRegex.Match(tail);
+                    if (m4.Success) long.TryParse(m4.Groups[1].Value, out fOut);
+
+                    if (fInp > 0 || fOut > 0 || fCache > 0)
+                    {
+                        pf.tokenEvents.Add(new TokenEvent
+                        {
+                            unixMs = hasFastTime ? ToUnixMs(dtFastUtc) : ToUnixMs(fi.LastWriteTimeUtc),
+                            inputTokens = fInp,
+                            outputTokens = fOut,
+                            cachedTokens = fCache,
+                            model = mod
+                        });
+                        s.totalTokens += fInp + fOut;
+                    }
+                }
+                return;
+            }
+            try
+            {
+                Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
+                if (row == null) return;
+                string t = AsStr(row, "type");
+                string ts = AsStr(row, "timestamp");
+                DateTime dtUtc;
+                bool hasTime = TryParseIsoUtc(ts, out dtUtc);
+                if (hasTime)
+                {
+                    long ms = ToUnixMs(dtUtc);
+                    if (ms > s.updatedUnixMs)
+                    {
+                        s.updatedUnixMs = ms;
+                        s.updatedIso = dtUtc.ToString("o");
+                    }
+                }
+
+                if (string.IsNullOrEmpty(s.cwd))
+                {
+                    string cwd = AsStr(row, "cwd");
+                    if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
+                }
+
+                if (t == "custom-title")
+                {
+                    string ct = AsStr(row, "customTitle");
+                    if (!string.IsNullOrEmpty(ct)) s.title = ShortenTitle(ct);
+                }
+                else if (t == "user")
+                {
+                    Dictionary<string, object> msg = AsDict(row.ContainsKey("message") ? row["message"] : null);
+                    string text = msg != null ? ExtractClaudeContent(msg.ContainsKey("content") ? msg["content"] : null) : "";
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        if (string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(text);
+                        allMsgs.Add(new SessionMessage { role = "user", text = CleanFullTurnText(text, 2800), timestamp = ts ?? "" });
+                    }
+                }
+                else if (t == "assistant")
+                {
+                    Dictionary<string, object> msg = AsDict(row.ContainsKey("message") ? row["message"] : null);
+                    if (msg == null) return;
+                    string model = AsStr(msg, "model");
+                    if (!string.IsNullOrEmpty(model)) s.model = model;
+                    Dictionary<string, object> usage = AsDict(msg.ContainsKey("usage") ? msg["usage"] : null);
+                    if (usage != null)
+                    {
+                        long inp = ToLong(usage.ContainsKey("input_tokens") ? usage["input_tokens"] : null)
+                                 + ToLong(usage.ContainsKey("cache_creation_input_tokens") ? usage["cache_creation_input_tokens"] : null);
+                        long cached = ToLong(usage.ContainsKey("cache_read_input_tokens") ? usage["cache_read_input_tokens"] : null);
+                        long outp = ToLong(usage.ContainsKey("output_tokens") ? usage["output_tokens"] : null);
+                        if (inp > 0 || outp > 0 || cached > 0)
+                        {
+                            TokenEvent ev = new TokenEvent();
+                            ev.unixMs = hasTime ? ToUnixMs(dtUtc) : ToUnixMs(fi.LastWriteTimeUtc);
+                            ev.inputTokens = inp;
+                            ev.outputTokens = outp;
+                            ev.cachedTokens = cached;
+                            ev.model = model;
+                            pf.tokenEvents.Add(ev);
+                            s.totalTokens += inp + outp;
+                        }
+                    }
+                    string text = ExtractClaudeContent(msg.ContainsKey("content") ? msg["content"] : null);
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        allMsgs.Add(new SessionMessage { role = "assistant", text = CleanFullTurnText(text, 3200), timestamp = ts ?? "" });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static ParsedSessionFile ParseClaudeSessionCore(FileInfo fi, bool fastHeadTail)
+        {
             ParsedSessionFile pf = new ParsedSessionFile();
             pf.tokenEvents = new List<TokenEvent>();
             SessionSummary s = new SessionSummary();
@@ -681,145 +914,22 @@ namespace AgentDock
             List<SessionMessage> allMsgs = new List<SessionMessage>();
             HashSet<string> seenFiles = new HashSet<string>();
 
-            using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8, true, 131072))
+            if (fastHeadTail)
             {
-                string line;
-                while ((line = sr.ReadLine()) != null)
+                ReadHeadAndTailLines(fi, 131072, 524288, delegate(string ln)
                 {
-                    if (string.IsNullOrEmpty(line)) continue;
-                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
-
-                    if (!line.Contains("\"assistant\"") && !line.Contains("\"user\"") && !line.Contains("\"custom-title\"")) continue;
-                    // For oversized lines (>96KB, e.g. giant base64 screenshots or megabyte tool dumps), bypass full JSON AST deserialization
-                    if (line.Length > 98304)
+                    ProcessClaudeJsonlLine(ln, fi, pf, s, allMsgs, seenFiles, js);
+                });
+            }
+            else
+            {
+                using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8, true, 131072))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
                     {
-                        if (line.Contains("\"assistant\"") && line.Contains("\"usage\""))
-                        {
-                            string head = line.Substring(0, Math.Min(2048, line.Length));
-                            string tail = line.Length > 4096 ? line.Substring(line.Length - 4096) : line;
-                            string probe = head + "\n" + tail;
-
-                            DateTime dtFastUtc = fi.LastWriteTimeUtc;
-                            Match mTs = JsonTsRegex.Match(probe);
-                            bool hasFastTime = mTs.Success && TryParseIsoUtc(mTs.Groups[1].Value, out dtFastUtc);
-                            if (hasFastTime)
-                            {
-                                long ms = ToUnixMs(dtFastUtc);
-                                if (ms > s.updatedUnixMs)
-                                {
-                                    s.updatedUnixMs = ms;
-                                    s.updatedIso = dtFastUtc.ToString("o");
-                                }
-                            }
-
-                            if (string.IsNullOrEmpty(s.cwd))
-                            {
-                                Match mCwd = JsonCwdRegex.Match(head);
-                                if (mCwd.Success) s.cwd = mCwd.Groups[1].Value.Replace("\\\\", "\\");
-                            }
-                            string mod = "";
-                            Match mMod = JsonModelRegex.Match(probe);
-                            if (mMod.Success) { mod = mMod.Groups[1].Value; s.model = mod; }
-
-                            long fInp = 0;
-                            long fCache = 0;
-                            long fOut = 0;
-                            Match m1 = ClaudeInpRegex.Match(tail);
-                            if (m1.Success) long.TryParse(m1.Groups[1].Value, out fInp);
-                            Match m2 = ClaudeCacheCreateRegex.Match(tail);
-                            if (m2.Success) { long cc = 0; long.TryParse(m2.Groups[1].Value, out cc); fInp += cc; }
-                            Match m3 = ClaudeCacheReadRegex.Match(tail);
-                            if (m3.Success) long.TryParse(m3.Groups[1].Value, out fCache);
-                            Match m4 = ClaudeOutRegex.Match(tail);
-                            if (m4.Success) long.TryParse(m4.Groups[1].Value, out fOut);
-
-                            if (fInp > 0 || fOut > 0 || fCache > 0)
-                            {
-                                pf.tokenEvents.Add(new TokenEvent
-                                {
-                                    unixMs = hasFastTime ? ToUnixMs(dtFastUtc) : ToUnixMs(fi.LastWriteTimeUtc),
-                                    inputTokens = fInp,
-                                    outputTokens = fOut,
-                                    cachedTokens = fCache,
-                                    model = mod
-                                });
-                                s.totalTokens += fInp + fOut;
-                            }
-                        }
-                        continue;
+                        ProcessClaudeJsonlLine(line, fi, pf, s, allMsgs, seenFiles, js);
                     }
-                    try
-                    {
-                        Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
-                        if (row == null) continue;
-                        string t = AsStr(row, "type");
-                        string ts = AsStr(row, "timestamp");
-                        DateTime dtUtc;
-                        bool hasTime = TryParseIsoUtc(ts, out dtUtc);
-                        if (hasTime)
-                        {
-                            long ms = ToUnixMs(dtUtc);
-                            if (ms > s.updatedUnixMs)
-                            {
-                                s.updatedUnixMs = ms;
-                                s.updatedIso = dtUtc.ToString("o");
-                            }
-                        }
-
-                        if (string.IsNullOrEmpty(s.cwd))
-                        {
-                            string cwd = AsStr(row, "cwd");
-                            if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
-                        }
-
-                        if (t == "custom-title")
-                        {
-                            string ct = AsStr(row, "customTitle");
-                            if (!string.IsNullOrEmpty(ct)) s.title = ShortenTitle(ct);
-                        }
-                        else if (t == "user")
-                        {
-                            Dictionary<string, object> msg = AsDict(row.ContainsKey("message") ? row["message"] : null);
-                            string text = msg != null ? ExtractClaudeContent(msg.ContainsKey("content") ? msg["content"] : null) : "";
-                            if (!string.IsNullOrEmpty(text))
-                            {
-                                if (string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(text);
-                                allMsgs.Add(new SessionMessage { role = "user", text = CleanFullTurnText(text, 2800), timestamp = ts ?? "" });
-                            }
-                        }
-                        else if (t == "assistant")
-                        {
-                            Dictionary<string, object> msg = AsDict(row.ContainsKey("message") ? row["message"] : null);
-                            if (msg == null) continue;
-                            string model = AsStr(msg, "model");
-                            if (!string.IsNullOrEmpty(model)) s.model = model;
-                            Dictionary<string, object> usage = AsDict(msg.ContainsKey("usage") ? msg["usage"] : null);
-                            if (usage != null)
-                            {
-                                long inp = ToLong(usage.ContainsKey("input_tokens") ? usage["input_tokens"] : null)
-                                         + ToLong(usage.ContainsKey("cache_creation_input_tokens") ? usage["cache_creation_input_tokens"] : null);
-                                long cached = ToLong(usage.ContainsKey("cache_read_input_tokens") ? usage["cache_read_input_tokens"] : null);
-                                long outp = ToLong(usage.ContainsKey("output_tokens") ? usage["output_tokens"] : null);
-                                if (inp > 0 || outp > 0 || cached > 0)
-                                {
-                                    TokenEvent ev = new TokenEvent();
-                                    ev.unixMs = hasTime ? ToUnixMs(dtUtc) : ToUnixMs(fi.LastWriteTimeUtc);
-                                    ev.inputTokens = inp;
-                                    ev.outputTokens = outp;
-                                    ev.cachedTokens = cached;
-                                    ev.model = model;
-                                    pf.tokenEvents.Add(ev);
-                                    s.totalTokens += inp + outp;
-                                }
-                            }
-                            string text = ExtractClaudeContent(msg.ContainsKey("content") ? msg["content"] : null);
-                            if (!string.IsNullOrEmpty(text))
-                            {
-                                allMsgs.Add(new SessionMessage { role = "assistant", text = CleanFullTurnText(text, 3200), timestamp = ts ?? "" });
-                            }
-                        }
-                    }
-                    catch { }
                 }
             }
 
@@ -916,6 +1026,104 @@ namespace AgentDock
 
         private static ParsedSessionFile ParseCodexSession(FileInfo fi)
         {
+            return ParseCodexSessionCore(fi, false);
+        }
+
+        private static ParsedSessionFile ParseCodexSessionFast(FileInfo fi)
+        {
+            return ParseCodexSessionCore(fi, true);
+        }
+
+        private static void ProcessCodexJsonlLine(
+            string line,
+            FileInfo fi,
+            ParsedSessionFile pf,
+            SessionSummary s,
+            List<SessionMessage> allMsgs,
+            HashSet<string> seenFiles,
+            JavaScriptSerializer js)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
+
+            if (!line.Contains("\"token_usage_record\"") && !line.Contains("\"response_item\"") && !line.Contains("\"session_meta\"") && !line.Contains("\"turn_context\"")) return;
+            if (line.Length > 131072 && !line.Contains("\"token_usage_record\"")) return;
+            try
+            {
+                Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
+                if (row == null) return;
+                string t = AsStr(row, "type");
+                string ts = AsStr(row, "timestamp");
+                DateTime dtUtc;
+                bool hasTime = TryParseIsoUtc(ts, out dtUtc);
+                if (hasTime)
+                {
+                    long ms = ToUnixMs(dtUtc);
+                    if (ms > s.updatedUnixMs)
+                    {
+                        s.updatedUnixMs = ms;
+                        s.updatedIso = dtUtc.ToString("o");
+                    }
+                }
+
+                Dictionary<string, object> payload = AsDict(row.ContainsKey("payload") ? row["payload"] : null);
+                if (payload == null) return;
+
+                if (t == "session_meta")
+                {
+                    string cwd = AsStr(payload, "cwd");
+                    if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
+                    string sid = AsStr(payload, "session_id") ?? AsStr(payload, "id");
+                    if (!string.IsNullOrEmpty(sid)) s.id = "codex:" + sid;
+                }
+                else if (t == "turn_context")
+                {
+                    string m = AsStr(payload, "model");
+                    if (!string.IsNullOrEmpty(m)) s.model = m;
+                    if (string.IsNullOrEmpty(s.cwd))
+                    {
+                        string cwd = AsStr(payload, "cwd");
+                        if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
+                    }
+                }
+                else if (t == "token_usage_record")
+                {
+                    Dictionary<string, object> u = AsDict(payload.ContainsKey("turn_token_usage") ? payload["turn_token_usage"] : null)
+                        ?? AsDict(payload.ContainsKey("usage") ? payload["usage"] : null);
+                    if (u != null)
+                    {
+                        long cached = ToLong(u.ContainsKey("cached_input_tokens") ? u["cached_input_tokens"] : null);
+                        long inp = Math.Max(0L, ToLong(u.ContainsKey("input_tokens") ? u["input_tokens"] : null) - cached);
+                        long outp = ToLong(u.ContainsKey("output_tokens") ? u["output_tokens"] : null);
+                        TokenEvent ev = new TokenEvent();
+                        ev.unixMs = hasTime ? ToUnixMs(dtUtc) : ToUnixMs(fi.LastWriteTimeUtc);
+                        ev.inputTokens = inp;
+                        ev.outputTokens = outp;
+                        ev.cachedTokens = cached;
+                        ev.model = s.model;
+                        pf.tokenEvents.Add(ev);
+                        s.totalTokens += inp + outp;
+                    }
+                }
+                else if (t == "response_item")
+                {
+                    string role = AsStr(payload, "role");
+                    if (role == "user" || role == "assistant")
+                    {
+                        string txt = ExtractCodexContent(payload.ContainsKey("content") ? payload["content"] : null);
+                        if (!string.IsNullOrEmpty(txt) && !txt.StartsWith("# AGENTS.md"))
+                        {
+                            if (role == "user" && string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(txt);
+                            allMsgs.Add(new SessionMessage { role = role, text = CleanFullTurnText(txt, 3000), timestamp = ts ?? "" });
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static ParsedSessionFile ParseCodexSessionCore(FileInfo fi, bool fastHeadTail)
+        {
             ParsedSessionFile pf = new ParsedSessionFile();
             pf.tokenEvents = new List<TokenEvent>();
             SessionSummary s = new SessionSummary();
@@ -929,87 +1137,22 @@ namespace AgentDock
             List<SessionMessage> allMsgs = new List<SessionMessage>();
             HashSet<string> seenFiles = new HashSet<string>();
 
-            using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8))
+            if (fastHeadTail)
             {
-                string line;
-                while ((line = sr.ReadLine()) != null)
+                ReadHeadAndTailLines(fi, 131072, 524288, delegate(string ln)
                 {
-                    if (string.IsNullOrEmpty(line)) continue;
-                    HarvestTouchedFilesFromLine(line, s.touchedFiles, seenFiles);
-
-                    if (!line.Contains("\"token_usage_record\"") && !line.Contains("\"response_item\"") && !line.Contains("\"session_meta\"") && !line.Contains("\"turn_context\"")) continue;
-                    try
+                    ProcessCodexJsonlLine(ln, fi, pf, s, allMsgs, seenFiles, js);
+                });
+            }
+            else
+            {
+                using (StreamReader sr = new StreamReader(fi.FullName, Encoding.UTF8, true, 131072))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
                     {
-                        Dictionary<string, object> row = js.Deserialize<Dictionary<string, object>>(line);
-                        if (row == null) continue;
-                        string t = AsStr(row, "type");
-                        string ts = AsStr(row, "timestamp");
-                        DateTime dtUtc;
-                        bool hasTime = TryParseIsoUtc(ts, out dtUtc);
-                        if (hasTime)
-                        {
-                            long ms = ToUnixMs(dtUtc);
-                            if (ms > s.updatedUnixMs)
-                            {
-                                s.updatedUnixMs = ms;
-                                s.updatedIso = dtUtc.ToString("o");
-                            }
-                        }
-
-                        Dictionary<string, object> payload = AsDict(row.ContainsKey("payload") ? row["payload"] : null);
-                        if (payload == null) continue;
-
-                        if (t == "session_meta")
-                        {
-                            string cwd = AsStr(payload, "cwd");
-                            if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
-                            string sid = AsStr(payload, "session_id") ?? AsStr(payload, "id");
-                            if (!string.IsNullOrEmpty(sid)) s.id = "codex:" + sid;
-                        }
-                        else if (t == "turn_context")
-                        {
-                            string m = AsStr(payload, "model");
-                            if (!string.IsNullOrEmpty(m)) s.model = m;
-                            if (string.IsNullOrEmpty(s.cwd))
-                            {
-                                string cwd = AsStr(payload, "cwd");
-                                if (!string.IsNullOrEmpty(cwd)) s.cwd = cwd;
-                            }
-                        }
-                        else if (t == "token_usage_record")
-                        {
-                            Dictionary<string, object> u = AsDict(payload.ContainsKey("turn_token_usage") ? payload["turn_token_usage"] : null)
-                                ?? AsDict(payload.ContainsKey("usage") ? payload["usage"] : null);
-                            if (u != null)
-                            {
-                                long cached = ToLong(u.ContainsKey("cached_input_tokens") ? u["cached_input_tokens"] : null);
-                                long inp = Math.Max(0L, ToLong(u.ContainsKey("input_tokens") ? u["input_tokens"] : null) - cached);
-                                long outp = ToLong(u.ContainsKey("output_tokens") ? u["output_tokens"] : null);
-                                TokenEvent ev = new TokenEvent();
-                                ev.unixMs = hasTime ? ToUnixMs(dtUtc) : ToUnixMs(fi.LastWriteTimeUtc);
-                                ev.inputTokens = inp;
-                                ev.outputTokens = outp;
-                                ev.cachedTokens = cached;
-                                ev.model = s.model;
-                                pf.tokenEvents.Add(ev);
-                                s.totalTokens += inp + outp;
-                            }
-                        }
-                        else if (t == "response_item")
-                        {
-                            string role = AsStr(payload, "role");
-                            if (role == "user" || role == "assistant")
-                            {
-                                string txt = ExtractCodexContent(payload.ContainsKey("content") ? payload["content"] : null);
-                                if (!string.IsNullOrEmpty(txt) && !txt.StartsWith("# AGENTS.md"))
-                                {
-                                    if (role == "user" && string.IsNullOrEmpty(s.title)) s.title = ShortenTitle(txt);
-                                    allMsgs.Add(new SessionMessage { role = role, text = CleanFullTurnText(txt, 3000), timestamp = ts ?? "" });
-                                }
-                            }
-                        }
+                        ProcessCodexJsonlLine(line, fi, pf, s, allMsgs, seenFiles, js);
                     }
-                    catch { }
                 }
             }
 
@@ -1019,6 +1162,13 @@ namespace AgentDock
             if (string.IsNullOrEmpty(s.title)) s.title = "Codex 会话";
             pf.summary = s;
             return pf;
+        }
+
+        private static string FormatCompactRate(long n)
+        {
+            if (n >= 1000000L) return string.Format("{0:0.0}M", n / 1000000.0);
+            if (n >= 1000L) return string.Format("{0:0.#}k", n / 1000.0);
+            return n.ToString();
         }
 
         private static string FormatCountdown(int seconds)
@@ -1056,10 +1206,12 @@ namespace AgentDock
             DateTime todayLocalStartUtc = DateTime.Now.Date.ToUniversalTime();
             long todayMs = ToUnixMs(todayLocalStartUtc);
             long win5hStartMs = ToUnixMs(nowUtc.AddHours(-5));
+            long win15mStartMs = ToUnixMs(nowUtc.AddMinutes(-15));
             long nowMs = ToUnixMs(nowUtc);
 
             long earliestIn5hMs = long.MaxValue;
             long latestActivityMs = 0;
+            long tokens15m = 0;
 
             for (int i = 0; i < parsedFiles.Count; i++)
             {
@@ -1095,6 +1247,10 @@ namespace AgentDock
                         t.tokens5h += ev.inputTokens + ev.outputTokens;
                         if (ev.unixMs < earliestIn5hMs) earliestIn5hMs = ev.unixMs;
                     }
+                    if (ev.unixMs >= win15mStartMs)
+                    {
+                        tokens15m += ev.inputTokens + ev.outputTokens;
+                    }
                 }
             }
 
@@ -1126,6 +1282,27 @@ namespace AgentDock
 
             int pct = budget > 0 ? (int)Math.Min(100L, Math.Round((double)t.tokens5h * 100.0 / (double)budget)) : 0;
             t.quotaPercent = pct;
+            t.burnTokensPerMin = tokens15m > 0 ? (long)Math.Round((double)tokens15m / 15.0) : 0L;
+            if (t.burnTokensPerMin > 0 && budget > t.tokens5h)
+            {
+                t.etaMinutesLeft = (int)Math.Min(300L, Math.Max(1L, (budget - t.tokens5h) / t.burnTokensPerMin));
+            }
+            if (pct >= 100)
+            {
+                t.paceLabel = "5h 已满";
+            }
+            else if (t.burnTokensPerMin >= 1000L && t.etaMinutesLeft > 0 && t.etaMinutesLeft <= 90)
+            {
+                t.paceLabel = string.Format("~{0}/m · 约{1}m触顶", FormatCompactRate(t.burnTokensPerMin), t.etaMinutesLeft);
+            }
+            else if (t.burnTokensPerMin > 0)
+            {
+                t.paceLabel = string.Format("~{0}/m", FormatCompactRate(t.burnTokensPerMin));
+            }
+            else
+            {
+                t.paceLabel = "";
+            }
             if (!t.available) t.statusLabel = "未安装";
             else if (t.isRunning) t.statusLabel = "运行中";
             else t.statusLabel = "就绪";
@@ -1157,7 +1334,7 @@ namespace AgentDock
             List<ParsedSessionFile> rawClaudeParsed;
             List<ParsedSessionFile> codexParsed;
             List<ParsedSessionFile> geminiParsed;
-            IndexRecentSessionFiles(180, 220, 180, 120, "all", out agyParsed, out rawClaudeParsed, out codexParsed, out geminiParsed);
+            IndexRecentSessionFiles(180, 220, 180, 120, "all", false, out agyParsed, out rawClaudeParsed, out codexParsed, out geminiParsed);
 
             List<ParsedSessionFile> claudeOnlyParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, false);
             List<ParsedSessionFile> deepseekParsed = SplitClaudeAndDeepSeekEvents(rawClaudeParsed, true);
@@ -1215,6 +1392,7 @@ namespace AgentDock
             int codexMax,
             int geminiMax,
             string engineFilter,
+            bool allowFastPartial,
             out List<ParsedSessionFile> agyParsed,
             out List<ParsedSessionFile> rawClaudeParsed,
             out List<ParsedSessionFile> codexParsed,
@@ -1227,49 +1405,54 @@ namespace AgentDock
             if (all || string.Equals(engineFilter, "agy", StringComparison.OrdinalIgnoreCase))
             {
                 List<FileInfo> agyFiles = FindRecentFiles(Path.Combine(home, ".gemini", "antigravity", "brain"), "transcript.jsonl", agyMax);
-                for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript));
+                for (int i = 0; i < agyFiles.Count; i++) agyParsed.Add(GetOrParseFile(agyFiles[i], ParseAgyTranscript, null, allowFastPartial));
             }
 
             rawClaudeParsed = new List<ParsedSessionFile>();
             if (all || string.Equals(engineFilter, "claude", StringComparison.OrdinalIgnoreCase) || string.Equals(engineFilter, "deepseek", StringComparison.OrdinalIgnoreCase))
             {
                 List<FileInfo> claudeFiles = FindRecentFiles(Path.Combine(home, ".claude", "projects"), "*.jsonl", claudeMax);
-                for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession));
+                for (int i = 0; i < claudeFiles.Count; i++) rawClaudeParsed.Add(GetOrParseFile(claudeFiles[i], ParseClaudeSession, ParseClaudeSessionFast, allowFastPartial));
             }
 
             codexParsed = new List<ParsedSessionFile>();
             if (all || string.Equals(engineFilter, "codex", StringComparison.OrdinalIgnoreCase))
             {
                 List<FileInfo> codexFiles = FindRecentFiles(Path.Combine(home, ".codex", "sessions"), "*.jsonl", codexMax);
-                for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession));
+                for (int i = 0; i < codexFiles.Count; i++) codexParsed.Add(GetOrParseFile(codexFiles[i], ParseCodexSession, ParseCodexSessionFast, allowFastPartial));
             }
 
             geminiParsed = new List<ParsedSessionFile>();
             if (all || string.Equals(engineFilter, "gemini", StringComparison.OrdinalIgnoreCase))
             {
                 List<FileInfo> geminiFiles = FindRecentFiles(Path.Combine(home, ".gemini", "tmp"), "session-*.jsonl", geminiMax);
-                for (int i = 0; i < geminiFiles.Count; i++) geminiParsed.Add(GetOrParseFile(geminiFiles[i], ParseGeminiCliSession));
+                for (int i = 0; i < geminiFiles.Count; i++) geminiParsed.Add(GetOrParseFile(geminiFiles[i], ParseGeminiCliSession, null, allowFastPartial));
             }
         }
 
         public static void EnsureRecentSessionsIndexed(int perEngineFiles)
         {
-            EnsureRecentSessionsIndexed(perEngineFiles, "all");
+            EnsureRecentSessionsIndexed(perEngineFiles, "all", true);
         }
 
         public static void EnsureRecentSessionsIndexed(int perEngineFiles, string engineFilter)
+        {
+            EnsureRecentSessionsIndexed(perEngineFiles, engineFilter, true);
+        }
+
+        public static void EnsureRecentSessionsIndexed(int perEngineFiles, string engineFilter, bool allowFastPartial)
         {
             int cap = perEngineFiles <= 0 ? 28 : perEngineFiles;
             List<ParsedSessionFile> a;
             List<ParsedSessionFile> c;
             List<ParsedSessionFile> x;
             List<ParsedSessionFile> g;
-            IndexRecentSessionFiles(cap, cap, cap, cap, engineFilter, out a, out c, out x, out g);
+            IndexRecentSessionFiles(cap, cap, cap, cap, engineFilter, allowFastPartial, out a, out c, out x, out g);
         }
 
         public static List<SessionSummary> QuerySessions(string workspaceFilter, string engineFilter, string keyword, int maxCount)
         {
-            EnsureRecentSessionsIndexed(28, engineFilter);
+            EnsureRecentSessionsIndexed(16, engineFilter, true);
 
             List<SessionSummary> list = new List<SessionSummary>();
             lock (CacheLock)
@@ -1323,7 +1506,10 @@ namespace AgentDock
 
         public static string ReadSessionTurnSlice(string sessionId, int startFromEnd, int count)
         {
-            EnsureRecentSessionsIndexed(28);
+            string hintEng = "all";
+            int colonIdx = !string.IsNullOrEmpty(sessionId) ? sessionId.IndexOf(':') : -1;
+            if (colonIdx > 0) hintEng = sessionId.Substring(0, colonIdx).ToLowerInvariant();
+            EnsureRecentSessionsIndexed(28, hintEng, true);
             ParsedSessionFile pf = null;
             lock (CacheLock)
             {
@@ -1331,11 +1517,16 @@ namespace AgentDock
             }
             if (pf == null)
             {
-                EnsureRecentSessionsIndexed(140);
+                EnsureRecentSessionsIndexed(140, hintEng, true);
                 lock (CacheLock)
                 {
                     SessionById.TryGetValue(sessionId ?? "", out pf);
                 }
+            }
+            if (pf != null && pf.isFastPartial && startFromEnd >= Math.Max(0, (pf.fullMessages != null ? pf.fullMessages.Count : 0) - 4) && !string.IsNullOrEmpty(pf.filePath) && File.Exists(pf.filePath))
+            {
+                Func<FileInfo, ParsedSessionFile> fullP = hintEng == "codex" ? (Func<FileInfo, ParsedSessionFile>)ParseCodexSession : (Func<FileInfo, ParsedSessionFile>)ParseClaudeSession;
+                pf = GetOrParseFile(new FileInfo(pf.filePath), fullP, null, false);
             }
             if (pf == null || pf.fullMessages == null || pf.fullMessages.Count == 0)
             {

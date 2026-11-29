@@ -117,6 +117,7 @@ namespace AgentDock
             Assert(agyWsRes.Contains("\"isError\":false") && agyWsRes.Contains("sessions"), "MCP agentdock_list_sessions with workspace filter must execute cleanly");
 
             Assert(PluginInstaller.GetStatus() != null, "PluginInstaller status accessible");
+            Assert(snap.engines != null && snap.engines.Count > 0 && snap.engines[0].paceLabel != null, "EngineTelemetry paceLabel initialized cleanly");
             Console.WriteLine("  [PASS] McpServer JSON-RPC 2.0 (initialize, tools/list, tools/call) & Gemini/AGY isolation verified");
             return 0;
         }

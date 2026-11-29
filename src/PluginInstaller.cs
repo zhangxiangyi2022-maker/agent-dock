@@ -127,7 +127,7 @@ You have direct read-only MCP access to the user's local AI coding sessions via 
                 Directory.CreateDirectory(agySkillDir);
 
                 File.WriteAllText(Path.Combine(agyPluginDir, "plugin.json"),
-                    "{\n  \"name\": \"agentdock\",\n  \"description\": \"Cross-agent Session Takeover MCP & 5h Quota Radar\"\n}\n", utf8NoBom);
+                    "{\n  \"name\": \"agentdock\",\n  \"displayName\": \"AgentDock\",\n  \"version\": \"1.1.0\",\n  \"description\": \"Cross-agent Session Takeover MCP & 5h Quota Radar\",\n  \"license\": \"MIT\",\n  \"keywords\": [\"mcp\", \"handoff\", \"quota\"]\n}\n", utf8NoBom);
 
                 string mcpJson = js.Serialize(new Dictionary<string, object>
                 {
@@ -139,6 +139,7 @@ You have direct read-only MCP access to the user's local AI coding sessions via 
                 });
                 File.WriteAllText(Path.Combine(agyPluginDir, "mcp_config.json"), mcpJson, utf8NoBom);
                 File.WriteAllText(Path.Combine(agySkillDir, "SKILL.md"), SkillBodyMarkdown, utf8NoBom);
+                MergeAgyPluginEnabled(Path.Combine(home, ".gemini", "config", "config.json"), js);
                 installedTargets.Add("Antigravity (/agentdock + MCP)");
             }
             catch { }
@@ -227,6 +228,32 @@ You have direct read-only MCP access to the user's local AI coding sessions via 
             servers["agentdock"] = BuildMcpEntry(ps1Path);
             root["mcpServers"] = servers;
             File.WriteAllText(jsonPath, js.Serialize(root), utf8NoBom);
+        }
+
+        private static void MergeAgyPluginEnabled(string agyConfigPath, JavaScriptSerializer js)
+        {
+            UTF8Encoding utf8NoBom = new UTF8Encoding(false);
+            string dir = Path.GetDirectoryName(agyConfigPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+            Dictionary<string, object> root = null;
+            if (File.Exists(agyConfigPath))
+            {
+                string raw = File.ReadAllText(agyConfigPath, utf8NoBom);
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    root = js.Deserialize<Dictionary<string, object>>(raw);
+                }
+            }
+            if (root == null) root = new Dictionary<string, object>();
+
+            Dictionary<string, object> plugins = null;
+            if (root.ContainsKey("plugins")) plugins = root["plugins"] as Dictionary<string, object>;
+            if (plugins == null) plugins = new Dictionary<string, object>();
+
+            plugins["agentdock"] = new Dictionary<string, object> { { "enabled", true } };
+            root["plugins"] = plugins;
+            File.WriteAllText(agyConfigPath, js.Serialize(root), utf8NoBom);
         }
     }
 }

@@ -50,6 +50,8 @@ namespace AgentDock
         private readonly TextBlock _sidebarFootBranch;
         private readonly TextBlock _topTitleTb;
         private readonly TextBlock _topHintTb;
+        private readonly TextBlock _mcpStatusTb;
+        private readonly Button _mcpStatusBtn;
         private readonly StackPanel _claritySegHost;
         private readonly Border _bodyHost;
         private readonly TextBlock _toastBanner;
@@ -247,6 +249,17 @@ namespace AgentDock
             DockPanel.SetDock(topLeft, Dock.Left);
 
             StackPanel topRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            _mcpStatusTb = new TextBlock { Text = "MCP 0/4", FontFamily = MonoFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(186, 230, 253)) };
+            _mcpStatusBtn = MakePillElementButton(_mcpStatusTb, new Thickness(8, 3.5, 8, 3.5), false, false);
+            _mcpStatusBtn.Margin = new Thickness(0, 0, 10, 0);
+            _mcpStatusBtn.ToolTip = "跨端 /agentdock MCP 服务状态 · 点击前往一键配置 (全局呼出快捷键 Alt+Shift+A)";
+            _mcpStatusBtn.Click += delegate
+            {
+                _view = "settings";
+                RebuildAll();
+            };
+            topRight.Children.Add(_mcpStatusBtn);
+
             topRight.Children.Add(new TextBlock
             {
                 Text = "通透:",
@@ -759,6 +772,18 @@ namespace AgentDock
             {
                 _topHintTb.Text = string.Format("{0} 个本地引擎活跃", runCnt);
             }
+
+            PluginInstallStatus headerPStat = (snap != null && snap.pluginStatus != null) ? snap.pluginStatus : PluginInstaller.GetStatus();
+            int mcpReadyCnt = (headerPStat.antigravityInstalled ? 1 : 0)
+                + (headerPStat.claudeInstalled ? 1 : 0)
+                + (headerPStat.codexInstalled ? 1 : 0)
+                + (headerPStat.geminiInstalled ? 1 : 0);
+            _mcpStatusTb.Text = mcpReadyCnt > 0
+                ? string.Format("MCP {0}/4 ✓", mcpReadyCnt)
+                : "MCP 未装";
+            _mcpStatusTb.Foreground = new SolidColorBrush(mcpReadyCnt >= 3
+                ? Color.FromRgb(110, 231, 183)
+                : (mcpReadyCnt > 0 ? Color.FromRgb(186, 230, 253) : Color.FromRgb(253, 224, 71)));
 
             // 5. Render Active View Body
             if (_view == "engines") _bodyHost.Child = BuildEnginesView(snap);
@@ -1559,7 +1584,10 @@ namespace AgentDock
                 c1.Children.Add(bar);
 
                 DockPanel mBot = new DockPanel();
-                TextBlock rst = new TextBlock { Text = eng.resetText ?? "5h 窗口满血空闲", FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231)) };
+                string paceAndReset = string.IsNullOrEmpty(eng.paceLabel)
+                    ? (eng.resetText ?? "5h 窗口满血空闲")
+                    : (eng.paceLabel + " · " + (eng.resetText ?? ""));
+                TextBlock rst = new TextBlock { Text = paceAndReset, FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromArgb(180, 228, 228, 231)) };
                 DockPanel.SetDock(rst, Dock.Right);
                 mBot.Children.Add(rst);
                 long engAllTimeGross = eng.allTimeNetTokens + eng.allTimeCachedTokens;
@@ -1847,6 +1875,217 @@ namespace AgentDock
             win.Content = null;
             WpfDockWindow.SaveElementOverWallpaperPng(win._shellRoot, outPngPath, 28);
             win.Close();
+        }
+
+        private static BitmapSource CenterFrameIntoUniformCanvas(BitmapSource src, int canvasW, int canvasH)
+        {
+            DrawingVisual dv = new DrawingVisual();
+            using (DrawingContext dc = dv.RenderOpen())
+            {
+                LinearGradientBrush skyBg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(42, 118, 196), 0.0));
+                skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(92, 174, 236), 0.5));
+                skyBg.GradientStops.Add(new GradientStop(Color.FromRgb(158, 210, 245), 1.0));
+                dc.DrawRectangle(skyBg, null, new Rect(0, 0, canvasW, canvasH));
+
+                double scale = Math.Min((canvasW - 40.0) / Math.Max(1.0, src.PixelWidth), (canvasH - 40.0) / Math.Max(1.0, src.PixelHeight));
+                scale = Math.Min(1.0, scale);
+                double dw = src.PixelWidth * scale;
+                double dh = src.PixelHeight * scale;
+                double dx = (canvasW - dw) / 2.0;
+                double dy = (canvasH - dh) / 2.0;
+                dc.DrawImage(src, new Rect(dx, dy, dw, dh));
+            }
+            RenderTargetBitmap rtb = new RenderTargetBitmap(canvasW, canvasH, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            return rtb;
+        }
+
+        public static void RenderShowcaseBundle(DesktopSnapshot snap, string assetsDir)
+        {
+            if (string.IsNullOrEmpty(assetsDir)) return;
+            System.IO.Directory.CreateDirectory(assetsDir);
+
+            // Build a 100% clean, zero-PII showcase snapshot so GitHub & QbitAI visuals never expose local user paths
+            long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            AppSettings demoSettings = new AppSettings
+            {
+                glassOpacity = 26,
+                uiSkin = "liquid",
+                preferDesktopLaunch = true,
+                workspaceDir = @"C:\Projects\distributed-kv",
+                ollamaEndpoint = "http://127.0.0.1:11434",
+                deepseekModel = "deepseek-chat"
+            };
+            DesktopSnapshot demoSnap = new DesktopSnapshot
+            {
+                generatedAtMs = nowMs,
+                workspaceDir = @"C:\Projects\distributed-kv",
+                gitBranch = "feat/lockfree-wal",
+                startupEnabled = true,
+                desktopShortcutExists = true,
+                deepseekKeyConfigured = true,
+                deepseekModeLabel = "CLI + 桌面双模就绪",
+                settings = demoSettings,
+                pluginStatus = new PluginInstallStatus
+                {
+                    antigravityInstalled = true,
+                    claudeInstalled = true,
+                    codexInstalled = true,
+                    geminiInstalled = true,
+                    summaryText = "已在 Antigravity / Claude / Codex / Gemini 激活 /agentdock 插件与 MCP 互读"
+                }
+            };
+            demoSnap.gitChangedFiles.Add("src/lock/lease_manager.rs");
+            demoSnap.gitChangedFiles.Add("src/wal/ring_buffer.rs");
+            demoSnap.gitChangedFiles.Add("tests/linearizability_test.rs");
+
+            demoSnap.engines.Add(new EngineTelemetry { id = "claude", name = "Claude", shortName = "Claude", available = true, cliAvailable = true, desktopAvailable = true, isRunning = true, activeModel = "claude-opus-4-6", version = "2.1.4", tokens5h = 728000L, windowBudget5h = 800000L, quotaPercent = 91, resetText = "1h 48m 后重置", burnTokensPerMin = 42000L, etaMinutesLeft = 2, paceLabel = "~42k/m · 约2m触顶", sessionsToday = 4, allTimeNetTokens = 21450000L, allTimeCachedTokens = 412000000L, allTimeSessions = 68 });
+            demoSnap.engines.Add(new EngineTelemetry { id = "agy", name = "Antigravity", shortName = "AGY", available = true, cliAvailable = true, desktopAvailable = true, isRunning = true, activeModel = "gemini-3-pro", version = "IDE", tokens5h = 312000L, windowBudget5h = 1200000L, quotaPercent = 26, resetText = "3h 50m 后重置", burnTokensPerMin = 4200L, etaMinutesLeft = 211, paceLabel = "~4.2k/m", sessionsToday = 3, allTimeNetTokens = 14800000L, allTimeCachedTokens = 195000000L, allTimeSessions = 42 });
+            demoSnap.engines.Add(new EngineTelemetry { id = "codex", name = "Codex / ChatGPT", shortName = "Codex", available = true, cliAvailable = true, desktopAvailable = true, isRunning = false, activeModel = "gpt-5.3-codex", version = "0.171.0", tokens5h = 180000L, windowBudget5h = 1000000L, quotaPercent = 18, resetText = "4h 12m 后重置", sessionsToday = 2, allTimeNetTokens = 9600000L, allTimeCachedTokens = 148000000L, allTimeSessions = 29 });
+            demoSnap.engines.Add(new EngineTelemetry { id = "gemini", name = "Gemini", shortName = "Gemini", available = true, cliAvailable = true, desktopAvailable = true, isRunning = false, activeModel = "gemini-2.5-pro", version = "0.70.0", tokens5h = 0L, windowBudget5h = 1500000L, quotaPercent = 0, resetText = "5h 窗口满血空闲", sessionsToday = 1, allTimeNetTokens = 2400000L, allTimeCachedTokens = 12000000L, allTimeSessions = 9 });
+            demoSnap.engines.Add(new EngineTelemetry { id = "deepseek", name = "DeepSeek", shortName = "DeepSeek", available = true, cliAvailable = true, desktopAvailable = true, isRunning = false, activeModel = "deepseek-chat · CLI+桌面", version = "V3/R1", tokens5h = 145000L, windowBudget5h = 3000000L, quotaPercent = 5, resetText = "4h 40m 后重置", sessionsToday = 2, allTimeNetTokens = 6200000L, allTimeCachedTokens = 18000000L, allTimeSessions = 16 });
+
+            demoSnap.ledger = new UsageLedger
+            {
+                todayNetTokens = 1280000L,
+                todayCachedTokens = 8420000L,
+                todayGrossTokens = 9700000L,
+                todaySessions = 5,
+                weekNetTokens = 54450000L,
+                allTimeNetTokens = 54450000L,
+                allTimeCachedTokens = 785000000L,
+                allTimeGrossTokens = 839450000L,
+                allTimeSessions = 164,
+                estimatedApiCostUsd = 286.40,
+                estimatedCacheSavedUsd = 1412.80
+            };
+            string[] dayNames = new string[] { "11/23", "11/24", "11/25", "11/26", "11/27", "11/28", "今日" };
+            long[] dayNets = new long[] { 6200000L, 11400000L, 9800000L, 7100000L, 8450000L, 10220000L, 1280000L };
+            long[] dayCaches = new long[] { 82000000L, 165000000L, 142000000L, 118000000L, 129000000L, 140580000L, 8420000L };
+            for (int d = 0; d < 7; d++)
+            {
+                demoSnap.ledger.last7Days.Add(new DailyUsageBucket { date = dayNames[d], shortLabel = dayNames[d], netTokens = dayNets[d], cachedTokens = dayCaches[d] });
+            }
+
+            SessionSummary s1 = new SessionSummary
+            {
+                id = "claude:demo-kv-lease-01",
+                engine = "claude",
+                title = "修复 Raft 租约分布式锁死锁与 RingBuffer 无锁冲刷竞态",
+                cwd = @"C:\Projects\distributed-kv",
+                model = "claude-opus-4-6",
+                updatedUnixMs = nowMs - 45000L,
+                updatedIso = DateTime.UtcNow.AddSeconds(-45).ToString("o"),
+                messageCount = 34,
+                totalTokens = 728000L,
+                preview = "已定位 lease_manager.rs 读写锁重入通道，正将 WAL 提交替换为双缓冲异步落盘。"
+            };
+            s1.touchedFiles.Add(@"C:\Projects\distributed-kv\src\lock\lease_manager.rs");
+            s1.touchedFiles.Add(@"C:\Projects\distributed-kv\src\wal\ring_buffer.rs");
+            s1.touchedFiles.Add(@"C:\Projects\distributed-kv\tests\linearizability_test.rs");
+            s1.keyMilestones.Add("重构分布式租约锁，禁止在持锁临界区触发同步网络续期");
+            s1.keyMilestones.Add("改用 RingBuffer 无锁提交并保持 Jepsen 线性一致性测试全绿");
+            s1.recentMessages.Add(new SessionMessage { role = "user", text = "先把 lease_manager.rs 里的死锁通道去掉，保证高并发下吞吐提到 40k/s，顺便补全边界单测。", timestamp = "23:41" });
+            s1.recentMessages.Add(new SessionMessage { role = "assistant", text = "已将 `flush_sync()` 拆分为 `RingBuffer::swap_buffers()` 双缓冲异步通道，目前还剩 `tests/linearizability_test.rs` 最后 2 个超时边界待补齐；由于当前 5h 窗口接近 91%，可随时切流至 Gemini 或 Codex 原地续跑。", timestamp = "23:44" });
+
+            SessionSummary s2 = new SessionSummary
+            {
+                id = "agy:demo-mcp-bridge-02",
+                engine = "agy",
+                title = "为 AgentDock 接入 /agentdock MCP 协议与目录隔离索引",
+                cwd = @"C:\Projects\agent-dock",
+                model = "gemini-3-pro",
+                updatedUnixMs = nowMs - 480000L,
+                updatedIso = DateTime.UtcNow.AddMinutes(-8).ToString("o"),
+                messageCount = 18,
+                totalTokens = 312000L,
+                preview = "完成 1.5s 头尾断点索引与 JSON-RPC 2.0 跨端上下文提取。"
+            };
+            s2.touchedFiles.Add(@"C:\Projects\agent-dock\src\TelemetryScanner.cs");
+            s2.touchedFiles.Add(@"C:\Projects\agent-dock\src\McpServer.cs");
+            s2.keyMilestones.Add("按项目目录与 session_id 严格隔离跨工具读取");
+            s2.recentMessages.Add(new SessionMessage { role = "user", text = "优化超大 JSONL 日志读取速度，保持冷查询在 2 秒以内。", timestamp = "23:32" });
+            s2.recentMessages.Add(new SessionMessage { role = "assistant", text = "已为超过 512KB 的历史日志接入 Head+Tail Seek，全引擎冷启动查询已降至 1.5 秒以内。", timestamp = "23:36" });
+
+            SessionSummary s3 = new SessionSummary
+            {
+                id = "codex:demo-sandbox-03",
+                engine = "codex",
+                title = "补充 Win32 DWM 高分屏边框对齐与 RegisterHotKey 单测",
+                cwd = @"C:\Projects\distributed-kv",
+                model = "gpt-5.3-codex",
+                updatedUnixMs = nowMs - 1500000L,
+                updatedIso = DateTime.UtcNow.AddMinutes(-25).ToString("o"),
+                messageCount = 12,
+                totalTokens = 180000L,
+                preview = "验证了 150% DPI 缩放下无边框窗口像素对齐与热键卸载。"
+            };
+            s3.touchedFiles.Add(@"C:\Projects\distributed-kv\tests\hotkey_dpi_test.ps1");
+
+            demoSnap.sessions.Add(s1);
+            demoSnap.sessions.Add(s2);
+            demoSnap.sessions.Add(s3);
+
+            // 1. Render updated standalone PNGs (zero PII!)
+            WpfDockWindow.RenderPreviewPngs(demoSnap, System.IO.Path.Combine(assetsDir, "preview-island.png"), System.IO.Path.Combine(assetsDir, "preview-flyout.png"));
+            RenderStudioPreviewPng(demoSnap, "handoff", 26, System.IO.Path.Combine(assetsDir, "preview-crystal-studio.png"));
+            RenderStudioPreviewPng(demoSnap, "engines", 26, System.IO.Path.Combine(assetsDir, "preview-engines.png"));
+
+            // 2. Build compact 4-frame animated walkthrough GIF (960x580, 1.6s frame delay)
+            List<BitmapSource> rawFrames = new List<BitmapSource>();
+            WpfDockWindow d1 = new WpfDockWindow(demoSettings, false);
+            d1.UpdateSnapshot(demoSnap);
+            d1.StepPhysics(new Point(180, 18));
+            d1.Content = null;
+            rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(d1.ShellVisualElement, 24, 1.35));
+            d1.Close();
+
+            WpfDockWindow d2 = new WpfDockWindow(demoSettings, true);
+            d2.UpdateSnapshot(demoSnap);
+            d2.StepPhysics(new Point(195, 110));
+            d2.Content = null;
+            rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(d2.ShellVisualElement, 22, 1.15));
+            d2.Close();
+
+            WpfStudioWindow w1 = new WpfStudioWindow(demoSettings);
+            w1._view = "handoff";
+            w1.UpdateSnapshot(demoSnap);
+            w1._shellRoot.Width = 1140;
+            w1._shellRoot.Height = 665;
+            w1.StepPhysics(new Point(460, 180));
+            w1.Content = null;
+            rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(w1._shellRoot, 18, 0.85));
+            w1.Close();
+
+            WpfStudioWindow w2 = new WpfStudioWindow(demoSettings);
+            w2._view = "engines";
+            w2.UpdateSnapshot(demoSnap);
+            w2._shellRoot.Width = 1140;
+            w2._shellRoot.Height = 665;
+            w2.StepPhysics(new Point(460, 180));
+            w2.Content = null;
+            rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(w2._shellRoot, 18, 0.85));
+            w2.Close();
+
+            GifBitmapEncoder gif = new GifBitmapEncoder();
+            for (int f = 0; f < rawFrames.Count; f++)
+            {
+                BitmapSource frameBmp = CenterFrameIntoUniformCanvas(rawFrames[f], 960, 580);
+                BitmapMetadata meta = null;
+                try
+                {
+                    meta = new BitmapMetadata("gif");
+                    meta.SetQuery("/grctlext/Delay", (ushort)160);
+                }
+                catch { meta = null; }
+                gif.Frames.Add(meta != null ? BitmapFrame.Create(frameBmp, null, meta, null) : BitmapFrame.Create(frameBmp));
+            }
+            string gifPath = System.IO.Path.Combine(assetsDir, "demo-agentdock.gif");
+            using (System.IO.FileStream gfs = System.IO.File.Create(gifPath))
+            {
+                gif.Save(gfs);
+            }
         }
     }
 }
