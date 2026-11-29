@@ -95,6 +95,7 @@ namespace AgentDock
             copy.preferDesktopLaunch = src.preferDesktopLaunch;
             copy.ollamaEndpoint = string.IsNullOrEmpty(src.ollamaEndpoint) ? "http://127.0.0.1:11434" : src.ollamaEndpoint;
             copy.deepseekModel = string.IsNullOrEmpty(src.deepseekModel) ? "deepseek-chat" : src.deepseekModel;
+            copy.lanRemoteEnabled = src.lanRemoteEnabled;
             // Never expose encrypted blob over HTTP JSON
             copy.deepseekKeyProtected = "";
             copy.budgets5h = new Dictionary<string, long>(src.budgets5h);

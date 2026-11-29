@@ -41,10 +41,10 @@ You have direct read-only MCP access to the user's local AI coding sessions via 
 
 ## Workflow
 
-1. Call `agentdock_list_sessions(workspace_dir=..., engine=...)` matching what the user asked (e.g., if the user says *""请查看 Claude 里改 XXX 的 session 接着干""*, pass `engine=""claude""` and current folder).
-2. If multiple sessions match and it's ambiguous, briefly show the top candidates (`title`, `session_id`, `updated_iso`, `touched_files`) or pick the clearly matching latest one.
-3. Call `agentdock_read_session_handoff(session_id=..., depth=""deep"")` (and `agentdock_peek_session_turns` if earlier turns are needed).
-4. Verify the referenced files in the current workspace and continue implementing right from where the previous session left off without redundant small talk.
+1. **Cross-Agent Takeover**: Call `agentdock_list_sessions(workspace_dir=..., engine=...)` matching what the user asked (e.g., *""/agentdock 请查看 Claude 里改 XXX 的 session 接着干""*), then call `agentdock_read_session_handoff(session_id=..., depth=""deep"")` and `agentdock_peek_session_turns` if earlier turns are needed.
+2. **Direct Peer Second Opinion (`/codex`, `/claude`, `/gemini`)**: When the user asks to consult or ping another engine directly inside this workspace without switching windows (e.g., *""/agentdock 让 Codex 看一下这段锁逻辑""*), call `agentdock_ask_peer(engine=""codex"", prompt=..., workspace_dir=...)` (read-only sandboxed consultation).
+3. **Config & Rule Sync (`agent-sync`)**: When the user asks to align `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`.cursorrules` or MCP configs across engines, call `agentdock_sync_configs(action=""status""|""sync_rules""|""sync_mcp"", workspace_dir=...)`.
+4. Always verify referenced files and diffs on disk before applying edits.
 ";
 
         private static string GetAgentDockScriptPath()

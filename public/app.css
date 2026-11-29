@@ -1162,3 +1162,30 @@ textarea {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   z-index: 300;
 }
+
+/* Dual-Compare PK & Collab / Mobile QR */
+.muted-xs { font-size: 11px; color: var(--muted); }
+.pk-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pk-check { margin-top: 10px; padding: 7px 10px; border-radius: 6px; font-size: 11.5px; background: var(--bg-subtle); color: var(--text-secondary); }
+.pk-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pk-pane { display: flex; flex-direction: column; min-height: 260px; max-height: 460px; }
+.pk-pane-head { display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.pk-output { flex: 1; overflow-y: auto; margin: 0; padding: 12px 14px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; font-family: inherit; color: var(--text-secondary); }
+.pk-empty { padding: 28px 18px; text-align: center; font-size: 12.5px; color: var(--muted); }
+.lan-qr-row { padding: 14px 18px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.qr-frame { padding: 6px; border-radius: 10px; background: #ffffff; border: 1px solid var(--border); display: inline-flex; }
+.lan-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1; }
+.lan-url { font-size: 11px; color: var(--muted); word-break: break-all; }
+
+/* Mobile Pocket Responsive Shell */
+@media (max-width: 780px) {
+  .app-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100vh; }
+  .sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 10px; }
+  .sb-nav { display: flex; flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 4px; }
+  .sb-item { flex-shrink: 0; }
+  .sb-section-label, .sb-engines, .sb-footer { display: none; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 10px 14px; height: auto; }
+  .handoff-split, .pk-cols { grid-template-columns: 1fr; }
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .engine-row { grid-template-columns: 1fr; gap: 10px; }
+}

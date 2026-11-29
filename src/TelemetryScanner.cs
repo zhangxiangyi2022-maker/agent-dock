@@ -1557,6 +1557,8 @@ namespace AgentDock
             DateTime todayLocal = DateTime.Now.Date;
             long todayStartMs = ToUnixMs(todayLocal.ToUniversalTime());
             long weekStartMs = ToUnixMs(todayLocal.AddDays(-6).ToUniversalTime());
+            long day14StartMs = ToUnixMs(todayLocal.AddDays(-13).ToUniversalTime());
+            long monthStartMs = ToUnixMs(new DateTime(todayLocal.Year, todayLocal.Month, 1).ToUniversalTime());
 
             long[] dayStarts = new long[7];
             for (int d = 0; d < 7; d++)
@@ -1567,6 +1569,18 @@ namespace AgentDock
                 {
                     date = dayDt.ToString("yyyy-MM-dd"),
                     shortLabel = d == 6 ? "今日" : dayDt.ToString("MM/dd")
+                });
+            }
+
+            long[] day14Starts = new long[14];
+            for (int d = 0; d < 14; d++)
+            {
+                DateTime dayDt = todayLocal.AddDays(-13 + d);
+                day14Starts[d] = ToUnixMs(dayDt.ToUniversalTime());
+                led.last14Days.Add(new DailyUsageBucket
+                {
+                    date = dayDt.ToString("yyyy-MM-dd"),
+                    shortLabel = d == 13 ? "今日" : dayDt.ToString("MM/dd")
                 });
             }
 
@@ -1585,6 +1599,8 @@ namespace AgentDock
                     {
                         TokenEvent ev = pf.tokenEvents[j];
                         long net = ev.inputTokens + ev.outputTokens;
+                        long gross = net + ev.cachedTokens;
+                        led.allTimeRequests++;
                         led.allTimeInputTokens += ev.inputTokens;
                         led.allTimeOutputTokens += ev.outputTokens;
                         led.allTimeNetTokens += net;
@@ -1597,9 +1613,14 @@ namespace AgentDock
                             led.todayNetTokens += net;
                             led.todayCachedTokens += ev.cachedTokens;
                         }
+                        if (ev.unixMs >= monthStartMs)
+                        {
+                            led.monthGrossTokens += gross;
+                        }
                         if (ev.unixMs >= weekStartMs)
                         {
                             led.weekNetTokens += net;
+                            led.weekGrossTokens += gross;
                             for (int d = 6; d >= 0; d--)
                             {
                                 if (ev.unixMs >= dayStarts[d])
@@ -1610,8 +1631,25 @@ namespace AgentDock
                                 }
                             }
                         }
+                        if (ev.unixMs >= day14StartMs)
+                        {
+                            for (int d = 13; d >= 0; d--)
+                            {
+                                if (ev.unixMs >= day14Starts[d])
+                                {
+                                    led.last14Days[d].netTokens += net;
+                                    led.last14Days[d].cachedTokens += ev.cachedTokens;
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
+            }
+
+            for (int d = 0; d < led.last14Days.Count; d++)
+            {
+                if (led.last14Days[d].netTokens + led.last14Days[d].cachedTokens > 0) led.activeDays14d++;
             }
 
             led.todayGrossTokens = led.todayNetTokens + led.todayCachedTokens;
@@ -1626,6 +1664,26 @@ namespace AgentDock
             led.estimatedCacheSavedUsd = Math.Round(cacheSaved, 2);
 
             return led;
+        }
+
+        public static string BuildUsageReportText(DesktopSnapshot snap)
+        {
+            UsageLedger lg = (snap != null && snap.ledger != null) ? snap.ledger : new UsageLedger();
+            return string.Format(
+                "AgentDock · {0} AI 算力消费战报\n总计: {1} tokens · {2} 次请求 · API 折算 ~${3:0.00} (缓存已省 ~${4:0.00})\n今日: {5} | 近7天: {6} | 本月: {7} | 累计: {1}\n缓存读取: {8} · 未缓存输入: {9} · 总输出: {10} · 近14天活跃 {11} 天",
+                DateTime.Now.ToString("yyyy-MM"),
+                FormatCompactRate(lg.allTimeGrossTokens),
+                lg.allTimeRequests,
+                lg.estimatedApiCostUsd,
+                lg.estimatedCacheSavedUsd,
+                FormatCompactRate(lg.todayGrossTokens),
+                FormatCompactRate(lg.weekGrossTokens),
+                FormatCompactRate(lg.monthGrossTokens),
+                FormatCompactRate(lg.allTimeCachedTokens),
+                FormatCompactRate(lg.allTimeInputTokens),
+                FormatCompactRate(lg.allTimeOutputTokens),
+                lg.activeDays14d
+            );
         }
 
         public static RedactionResult BuildHandoffBrief(DesktopSnapshot snap, string sessionId, bool includeGit, string userGoal)

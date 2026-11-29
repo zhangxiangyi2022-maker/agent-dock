@@ -51,6 +51,8 @@ namespace AgentDock
             DesktopSnapshot snap = TelemetryScanner.CollectSnapshot(settings);
             Assert(snap.engines.Count == 5, "snapshot must return 5 engines including DeepSeek");
             Assert(snap.ledger != null && snap.ledger.last7Days != null && snap.ledger.last7Days.Count == 7, "snapshot must include 7-day UsageLedger");
+            Assert(snap.ledger.last14Days != null && snap.ledger.last14Days.Count == 14, "snapshot must include 14-day UsageLedger");
+            Assert(!string.IsNullOrEmpty(TelemetryScanner.BuildUsageReportText(snap)), "usage report brief must render");
             RedactionResult brief = TelemetryScanner.BuildHandoffBriefWithDepth(snap, "", false, "Test goal Bearer secretToken1234567890", "deep");
             Assert(!brief.text.Contains("secretToken1234567890"), "handoff brief must redact bearer token");
             Assert(brief.text.Contains("全量工程状态接管包") && brief.charCount > 100, "handoff brief must compile full-state takeover header & metrics");
@@ -90,7 +92,7 @@ namespace AgentDock
                     Assert(parsed.ContainsKey("engines"), "snapshot JSON includes engines");
                 }
 
-                // HTML page served cleanly
+                // Clean static HTML delivery & new Sync / LAN API routes
                 HttpWebRequest r3 = (HttpWebRequest)WebRequest.Create(baseUrl + "/");
                 using (HttpWebResponse resp3 = (HttpWebResponse)r3.GetResponse())
                 using (StreamReader sr3 = new StreamReader(resp3.GetResponseStream(), Encoding.UTF8))
@@ -98,17 +100,46 @@ namespace AgentDock
                     string html = sr3.ReadToEnd();
                     Assert(html.Contains("AgentDock"), "index.html served");
                 }
-            }
-            Console.WriteLine("  [PASS] LocalWebServer auth gate (401/200) and static asset delivery verified");
 
-            // 5. Native MCP JSON-RPC 2.0 + Session Query isolation & PluginStatus test
+                HttpWebRequest rLan = (HttpWebRequest)WebRequest.Create(baseUrl + "/api/lan/status");
+                rLan.Headers.Add("X-AgentDock-Token", srv.Token);
+                using (HttpWebResponse respLan = (HttpWebResponse)rLan.GetResponse())
+                using (StreamReader srLan = new StreamReader(respLan.GetResponseStream(), Encoding.UTF8))
+                {
+                    string lanJson = srLan.ReadToEnd();
+                    Assert(lanJson.Contains("\"url\"") && lanJson.Contains("\"qr\""), "LAN status endpoint returns URL and QR matrix");
+                }
+            }
+            Console.WriteLine("  [PASS] LocalWebServer auth gate (401/200), LAN status & static asset delivery verified");
+
+            // 5. AgentSync + QrEncoder + Native MCP JSON-RPC 2.0 (6 tools) test
+            string syncTmp = Path.Combine(Path.GetTempPath(), "AgentDock_SyncTest_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(syncTmp);
+            try
+            {
+                File.WriteAllText(Path.Combine(syncTmp, "AGENTS.md"), "# Test Rule Alignment\nAlways run unit tests.\n", new UTF8Encoding(false));
+                string syncMsg;
+                Assert(AgentSync.SyncWorkspaceRules(syncTmp, "AGENTS.md", out syncMsg), "AgentSync must align rule files");
+                SyncReport rep = AgentSync.Inspect(syncTmp);
+                Assert(rep.ruleTargets.Count == 4 && rep.ruleTargets[1].inSync && rep.ruleTargets[2].inSync, "CLAUDE.md and GEMINI.md must match AGENTS.md SHA");
+            }
+            finally
+            {
+                try { Directory.Delete(syncTmp, true); } catch { }
+            }
+            QrMatrixResult qr = QrEncoder.Encode("http://192.168.1.88:54321/#token=test_token_123456");
+            Assert(qr.size >= 29 && qr.flatModules.Length == qr.size * qr.size && qr.flatModules[0] == 1 && qr.flatModules[6] == 1, "QrEncoder must generate valid finder patterns");
+
             JavaScriptSerializer mcpJs = new JavaScriptSerializer();
             mcpJs.MaxJsonLength = int.MaxValue;
             string initRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
             Assert(initRes.Contains("\"serverInfo\"") && initRes.Contains("agentdock"), "MCP initialize must return serverInfo");
 
             string toolsRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
-            Assert(toolsRes.Contains("agentdock_list_sessions") && toolsRes.Contains("agentdock_read_session_handoff") && toolsRes.Contains("agentdock_check_quotas"), "MCP tools/list must expose all 4 tools");
+            Assert(toolsRes.Contains("agentdock_list_sessions") && toolsRes.Contains("agentdock_ask_peer") && toolsRes.Contains("agentdock_sync_configs"), "MCP tools/list must expose all 6 tools");
+
+            string syncToolRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"agentdock_sync_configs\",\"arguments\":{\"action\":\"status\"}}}");
+            Assert(syncToolRes.Contains("\"isError\":false") && syncToolRes.Contains("ruleTargets"), "MCP agentdock_sync_configs must execute cleanly");
 
             string callRes = McpServer.ProcessJsonRpcLine(mcpJs, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"agentdock_list_sessions\",\"arguments\":{\"engine\":\"all\",\"limit\":5}}}");
             Assert(callRes.Contains("\"isError\":false") && callRes.Contains("sessions"), "MCP agentdock_list_sessions must execute cleanly");
@@ -118,7 +149,7 @@ namespace AgentDock
 
             Assert(PluginInstaller.GetStatus() != null, "PluginInstaller status accessible");
             Assert(snap.engines != null && snap.engines.Count > 0 && snap.engines[0].paceLabel != null, "EngineTelemetry paceLabel initialized cleanly");
-            Console.WriteLine("  [PASS] McpServer JSON-RPC 2.0 (initialize, tools/list, tools/call) & Gemini/AGY isolation verified");
+            Console.WriteLine("  [PASS] AgentSync, QrEncoder & McpServer 6-tool JSON-RPC 2.0 verified");
             return 0;
         }
     }

@@ -66,7 +66,7 @@ namespace AgentDock
                             {
                                 { "protocolVersion", proto },
                                 { "capabilities", new Dictionary<string, object> { { "tools", new Dictionary<string, object>() } } },
-                                { "serverInfo", new Dictionary<string, object> { { "name", "agentdock" }, { "version", "1.3.0" } } }
+                                { "serverInfo", new Dictionary<string, object> { { "name", "agentdock" }, { "version", "1.4.0" } } }
                             }
                         }
                     });
@@ -122,8 +122,30 @@ namespace AgentDock
                         ),
                         MakeToolSchema(
                             "agentdock_check_quotas",
-                            "Inspect real-time 5-hour quota pressure, reset countdowns, and today/all-time token + API USD usage across all 5 local AI engines.",
+                            "Inspect real-time 5-hour quota pressure, reset countdowns, burn rate, and today/all-time token + API USD usage across all 5 local AI engines.",
                             new Dictionary<string, object>(),
+                            new string[0]
+                        ),
+                        MakeToolSchema(
+                            "agentdock_ask_peer",
+                            "Directly invoke another local AI CLI engine (codex, claude, gemini, or deepseek) in read-only sandboxed mode for a second opinion, code review, or bug check in the target workspace without switching windows (antigravity-codex parity).",
+                            new Dictionary<string, object>
+                            {
+                                { "engine", MakeProp("string", "Target peer engine: codex | claude | gemini | deepseek") },
+                                { "prompt", MakeProp("string", "Clear question or code review instruction") },
+                                { "workspace_dir", MakeProp("string", "Optional workspace folder path") }
+                            },
+                            new string[] { "engine", "prompt" }
+                        ),
+                        MakeToolSchema(
+                            "agentdock_sync_configs",
+                            "Inspect or synchronize workspace rules (AGENTS.md <-> CLAUDE.md <-> GEMINI.md <-> .cursorrules) and JSON MCP server definitions across local AI hosts safely with automatic backups (agent-sync parity).",
+                            new Dictionary<string, object>
+                            {
+                                { "action", MakeProp("string", "status (default) | sync_rules | sync_mcp") },
+                                { "workspace_dir", MakeProp("string", "Workspace folder containing rule files") },
+                                { "source_rule", MakeProp("string", "Optional source filename when action=sync_rules (e.g. AGENTS.md)") }
+                            },
                             new string[0]
                         )
                     };
@@ -296,6 +318,47 @@ namespace AgentDock
                     { "ledger", snap.ledger },
                     { "engines", snap.engines }
                 });
+            }
+
+            if (toolName == "agentdock_ask_peer")
+            {
+                string eng = ArgStr(args, "engine", "codex");
+                string prompt = ArgStr(args, "prompt", "");
+                string ws = ArgStr(args, "workspace_dir", "");
+                AppSettings s = SettingsStore.Load();
+                if (string.IsNullOrEmpty(ws)) ws = s.workspaceDir;
+                PeerRunResult res = PeerRunner.RunSinglePeer(eng, ws, prompt, s, 45000);
+                return js.Serialize(new Dictionary<string, object>
+                {
+                    { "ok", res.ok },
+                    { "engine", res.engineId },
+                    { "mode_used", res.modeUsed ?? "" },
+                    { "elapsed_ms", res.elapsedMs },
+                    { "output", res.output ?? "" }
+                });
+            }
+
+            if (toolName == "agentdock_sync_configs")
+            {
+                string action = ArgStr(args, "action", "status").ToLowerInvariant();
+                string ws = ArgStr(args, "workspace_dir", "");
+                string srcRule = ArgStr(args, "source_rule", "");
+                AppSettings s = SettingsStore.Load();
+                if (string.IsNullOrEmpty(ws)) ws = s.workspaceDir;
+
+                if (action == "sync_rules")
+                {
+                    string msg;
+                    bool ok = AgentSync.SyncWorkspaceRules(ws, srcRule, out msg);
+                    return js.Serialize(new Dictionary<string, object> { { "ok", ok }, { "message", msg }, { "status", AgentSync.Inspect(ws) } });
+                }
+                if (action == "sync_mcp")
+                {
+                    string msg;
+                    bool ok = AgentSync.SyncJsonMcpConfigs(out msg);
+                    return js.Serialize(new Dictionary<string, object> { { "ok", ok }, { "message", msg }, { "status", AgentSync.Inspect(ws) } });
+                }
+                return js.Serialize(AgentSync.Inspect(ws));
             }
 
             return "Unknown tool: " + toolName;

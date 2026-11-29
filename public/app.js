@@ -69,6 +69,13 @@ const state = {
   milestoneCount: 0,
   touchedFileCount: 0,
   showRawMarkdown: false,
+  compareLeft: 'claude',
+  compareRight: 'codex',
+  comparePrompt: '',
+  comparing: false,
+  compareResult: null,
+  syncStatus: null,
+  lanStatus: null,
   toast: '',
   toastTimer: null,
 };
@@ -305,6 +312,37 @@ function renderSidebar(snap) {
       'button',
       {
         type: 'button',
+        className: `sb-item${state.view === 'compare' ? ' active' : ''}`,
+        glass: true,
+        press: 'row',
+        physKey: 'nav-compare',
+        onClick: () => {
+          state.view = 'compare';
+          render();
+        },
+      },
+      el('span', { className: 'sb-item-left' }, icon('sparkle', 14), el('span', { text: '双模对比 PK' }))
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: `sb-item${state.view === 'collab' ? ' active' : ''}`,
+        glass: true,
+        press: 'row',
+        physKey: 'nav-collab',
+        onClick: () => {
+          state.view = 'collab';
+          void loadCollabData();
+          render();
+        },
+      },
+      el('span', { className: 'sb-item-left' }, icon('desktop', 14), el('span', { text: '同步与手机' }))
+    ),
+    el(
+      'button',
+      {
+        type: 'button',
         className: `sb-item${state.view === 'engines' ? ' active' : ''}`,
         glass: true,
         press: 'row',
@@ -379,7 +417,7 @@ function renderSidebar(snap) {
         el('img', { className: 'sb-logo', src: '/icon.png', alt: 'AgentDock' }),
         el('span', { className: 'sb-title', text: 'AgentDock' })
       ),
-      el('span', { className: 'sb-ver mono', text: 'v1.0' })
+      el('span', { className: 'sb-ver mono', text: 'v1.4' })
     ),
     nav,
     el('div', { className: 'sb-section-label', text: '本地引擎 (点击筛选)' }),
@@ -402,6 +440,8 @@ function renderTopbar(snap) {
 
   const titles = {
     handoff: '跨端无损接力',
+    compare: '双模型并发对照 (PK)',
+    collab: 'AgentSync 同步 · 手机遥控',
     engines: 'Token 用量账单与 5h 监控',
     settings: '偏好设置',
   };
@@ -878,22 +918,21 @@ function renderEnginesView(snap) {
     )
   );
 
-  const days = Array.isArray(ledger.last7Days) ? ledger.last7Days : [];
+  const days14 = Array.isArray(ledger.last14Days) && ledger.last14Days.length > 0 ? ledger.last14Days : (Array.isArray(ledger.last7Days) ? ledger.last7Days : []);
   let trendPanel = null;
-  if (days.length > 0) {
-    const maxDay = Math.max(1, ...days.map((d) => (d.netTokens || 0) + (d.cachedTokens || 0)));
-    const barCols = el('div', { className: 'trend-bars' });
-    days.forEach((d, idx) => {
+  if (days14.length > 0) {
+    const maxDay = Math.max(1, ...days14.map((d) => (d.netTokens || 0) + (d.cachedTokens || 0)));
+    const barCols = el('div', { className: 'trend-bars', style: `grid-template-columns:repeat(${days14.length},minmax(0,1fr));` });
+    days14.forEach((d, idx) => {
       const tot = (d.netTokens || 0) + (d.cachedTokens || 0);
       const h = tot <= 0 ? 3 : Math.max(6, Math.round(44 * (tot / maxDay)));
-      const isToday = idx === days.length - 1;
+      const isToday = idx === days14.length - 1;
       barCols.appendChild(
         el(
           'div',
-          { className: 'trend-col' },
-          el('span', { className: 'mono', style: 'font-size:10.5px;color:var(--muted);', text: tot > 0 ? fmtTokens(tot) : '-' }),
-          el('div', { className: `trend-bar${isToday ? ' today' : ''}`, style: `height:${h}px;` }),
-          el('span', { className: 'mono', style: 'font-size:10.5px;color:var(--muted);', text: isToday ? '今日' : (d.shortLabel || d.date) })
+          { className: 'trend-col', title: `${d.date || ''}: ${fmtTokens(tot)}` },
+          el('div', { className: `trend-bar${isToday ? ' today' : ''}`, style: `height:${h}px;background:${isToday ? '#22d3ee' : tot > 0 ? 'var(--text)' : 'var(--border)'};opacity:${isToday ? '1' : tot > 0 ? '0.88' : '0.45'};` }),
+          idx % 3 === 0 || isToday ? el('span', { className: 'mono', style: 'font-size:9.5px;color:var(--muted);', text: isToday ? '今日' : (d.shortLabel || '') }) : el('span', { style: 'font-size:9.5px;', text: ' ' })
         )
       );
     });
@@ -903,8 +942,8 @@ function renderEnginesView(snap) {
       el(
         'div',
         { className: 'trend-head' },
-        el('span', { text: '近 7 日每日 Token 消耗趋势 (净消耗 + 缓存命中)' }),
-        el('span', { className: 'mono', style: 'color:var(--muted);font-weight:500;', text: `近 7 日净消耗: ${fmtTokens(ledger.weekNetTokens || 0)}` })
+        el('span', { text: `近 ${days14.length} 天 Token 消费战报 (${ledger.allTimeRequests || 0} 请求 · ~$${Number(ledger.estimatedApiCostUsd || 0).toFixed(2)})` }),
+        el('span', { className: 'mono', style: 'color:var(--muted);font-weight:500;', text: `本月 ${fmtTokens(ledger.monthGrossTokens || 0)} · 活跃 ${ledger.activeDays14d || 0} 天` })
       ),
       barCols
     );
@@ -1179,6 +1218,247 @@ function renderSettingsView(snap) {
   return el('div', { className: 'page-body' }, panel);
 }
 
+async function loadCollabData() {
+  try {
+    const [syncRes, lanRes] = await Promise.all([api('/api/sync/status'), api('/api/lan/status')]);
+    state.syncStatus = syncRes;
+    state.lanStatus = lanRes;
+    render();
+  } catch {
+    /* ignore transient */
+  }
+}
+
+function buildQrSvgElement(qrObj, pixelSize = 136) {
+  if (!qrObj || !qrObj.size || !Array.isArray(qrObj.flatModules)) return null;
+  const n = qrObj.size;
+  const pad = 2;
+  const total = n + pad * 2;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(pixelSize));
+  svg.setAttribute('height', String(pixelSize));
+  svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+  svg.setAttribute('class', 'qr-svg');
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('width', String(total));
+  bg.setAttribute('height', String(total));
+  bg.setAttribute('fill', '#ffffff');
+  bg.setAttribute('rx', '1.5');
+  svg.appendChild(bg);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (qrObj.flatModules[r * n + c] === 1) {
+        const cell = document.createElementNS(SVG_NS, 'rect');
+        cell.setAttribute('x', String(c + pad));
+        cell.setAttribute('y', String(r + pad));
+        cell.setAttribute('width', '1');
+        cell.setAttribute('height', '1');
+        cell.setAttribute('fill', '#0f172a');
+        svg.appendChild(cell);
+      }
+    }
+  }
+  return svg;
+}
+
+function renderCompareView(snap) {
+  const peerList = ['claude', 'codex', 'gemini', 'deepseek'];
+  const leftSeg = el('div', { className: 'seg-group' });
+  const rightSeg = el('div', { className: 'seg-group' });
+  for (const id of peerList) {
+    const lbl = id === 'claude' ? 'Claude' : id === 'codex' ? 'Codex' : id === 'gemini' ? 'Gemini' : 'DeepSeek';
+    leftSeg.appendChild(el('button', {
+      type: 'button',
+      className: `seg-btn${state.compareLeft === id ? ' active' : ''}`,
+      text: lbl,
+      onClick: () => { state.compareLeft = id; render(); },
+    }));
+    rightSeg.appendChild(el('button', {
+      type: 'button',
+      className: `seg-btn${state.compareRight === id ? ' active' : ''}`,
+      text: lbl,
+      onClick: () => { state.compareRight = id; render(); },
+    }));
+  }
+
+  const promptInput = el('input', {
+    type: 'text',
+    className: 'clean-input',
+    value: state.comparePrompt,
+    placeholder: '输入审查或方案对比提示词，例如：核对当前分支的并发锁安全性并给出最小改动建议',
+    onInput: (e) => { state.comparePrompt = e.target.value; },
+  });
+
+  const runBtn = el('button', {
+    type: 'button',
+    className: 'btn primary',
+    disabled: state.comparing,
+    text: state.comparing ? '双模型并发运行中...' : '⚡ 并发双机 PK (只读沙箱)',
+    onClick: async () => {
+      if (!state.comparePrompt.trim()) {
+        showToast('请先输入需要对比的提示词');
+        return;
+      }
+      state.comparing = true;
+      render();
+      try {
+        state.compareResult = await api('/api/peer/compare', {
+          method: 'POST',
+          body: JSON.stringify({ leftEngine: state.compareLeft, rightEngine: state.compareRight, prompt: state.comparePrompt }),
+        });
+      } catch (err) {
+        showToast(`并发对比失败: ${err.message}`);
+      } finally {
+        state.comparing = false;
+        render();
+      }
+    },
+  });
+
+  const ctrlCard = el(
+    'div',
+    { className: 'trend-panel', glass: true },
+    el('div', { className: 'pk-toolbar' }, el('span', { className: 'muted-xs', text: '左侧:' }), leftSeg, el('span', { className: 'muted-xs', text: 'VS' }), rightSeg, runBtn),
+    el('div', { style: 'margin-top:10px;' }, promptInput),
+    state.compareResult && state.compareResult.verifyChecklist
+      ? el('div', { className: 'pk-check', text: state.compareResult.verifyChecklist })
+      : null
+  );
+
+  const dc = state.compareResult;
+  const cols = dc
+    ? el(
+        'div',
+        { className: 'pk-cols' },
+        [dc.left, dc.right].map((side) =>
+          el(
+            'div',
+            { className: 'list-panel pk-pane', glass: true },
+            el(
+              'div',
+              { className: 'pk-pane-head' },
+              el('span', { style: 'font-weight:700;', text: side ? `${side.engineName || side.engineId} · ${(side.elapsedMs / 1000).toFixed(1)}s` : '--' }),
+              el('span', { className: 'mono muted-xs', text: side ? (side.modeUsed || '') : '' })
+            ),
+            el('pre', { className: 'pk-output', text: side ? (side.output || '(无输出)') : '' })
+          )
+        )
+      )
+    : el('div', { className: 'list-panel pk-empty', text: '选好左右两位引擎并输入问题，点击上方「并发双机 PK」即可只读沙箱同屏对比思路与 Diff 评审（对标 f5 + Addy 核对机制）。' });
+
+  return el('div', { className: 'page-body' }, ctrlCard, cols);
+}
+
+function renderCollabView(snap) {
+  const syncSt = state.syncStatus;
+  const lanSt = state.lanStatus;
+  if (!syncSt || !lanSt) {
+    void loadCollabData();
+  }
+
+  const ruleRows = (syncSt && Array.isArray(syncSt.ruleTargets) ? syncSt.ruleTargets : []).map((r) =>
+    el(
+      'div',
+      { className: 'setting-row' },
+      el('div', null, el('div', { className: 'set-title mono', text: `${r.fileName} (${r.engineLabel})` }), el('div', { className: 'set-desc', text: r.exists ? `${r.bytes} bytes · hash ${r.shaShort} · ${r.inSync ? '已对齐' : '存在差异'}` : '未创建（点击对齐自动同步）' })),
+      el('span', { className: `er-badge${r.inSync ? ' live' : ''}`, text: r.inSync ? '✓ 已对齐' : r.exists ? '有差异' : '缺失' })
+    )
+  );
+
+  const syncPanel = el(
+    'div',
+    { className: 'list-panel', glass: true },
+    el(
+      'div',
+      { className: 'setting-row' },
+      el('div', null, el('div', { className: 'set-title', text: 'AgentSync 跨工具规则与 MCP 同步' }), el('div', { className: 'set-desc', text: (syncSt && syncSt.statusMessage) || '正在扫描规则文件与 MCP...' })),
+      el(
+        'div',
+        { style: 'display:flex;gap:8px;flex-wrap:wrap;' },
+        el('button', {
+          type: 'button',
+          className: 'btn primary',
+          text: '一键对齐 4 端规则',
+          onClick: async () => {
+            try {
+              const res = await api('/api/sync/rules', { method: 'POST', body: JSON.stringify({}) });
+              if (res.status) state.syncStatus = res.status;
+              render();
+              showToast(res.message || '规则已同步');
+            } catch (err) {
+              showToast(`同步失败: ${err.message}`);
+            }
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn',
+          text: '同步 JSON MCP 配置',
+          onClick: async () => {
+            try {
+              const res = await api('/api/sync/mcp', { method: 'POST', body: '{}' });
+              if (res.status) state.syncStatus = res.status;
+              render();
+              showToast(res.message || 'MCP 配置已同步');
+            } catch (err) {
+              showToast(`同步失败: ${err.message}`);
+            }
+          },
+        })
+      )
+    ),
+    ...ruleRows
+  );
+
+  const qrSvg = lanSt && lanSt.qr ? buildQrSvgElement(lanSt.qr, 132) : null;
+  const lanPanel = el(
+    'div',
+    { className: 'list-panel', glass: true },
+    el(
+      'div',
+      { className: 'setting-row' },
+      el('div', null, el('div', { className: 'set-title', text: 'Pocket 手机局域网安全扫码控制台' }), el('div', { className: 'set-desc', text: lanSt && lanSt.enabled ? `已启用无线代理 (${lanSt.ip}:${lanSt.port}) · 全 API 强制随机 Token 鉴权` : '默认仅 127.0.0.1 本机访问；开启后可在同 Wi-Fi / Tailscale 下手机扫码查额度、调 PK、拉起对话' })),
+      el('button', {
+        type: 'button',
+        className: `btn${lanSt && lanSt.enabled ? ' primary' : ''}`,
+        text: lanSt && lanSt.enabled ? '关闭手机远程' : '开启手机扫码',
+        onClick: async () => {
+          const next = !(lanSt && lanSt.enabled);
+          state.lanStatus = await api('/api/lan/toggle', { method: 'POST', body: JSON.stringify({ enabled: next }) });
+          render();
+          showToast(next ? '已开启局域网手机控制台' : '已切回仅本机 127.0.0.1 访问');
+        },
+      })
+    ),
+    lanSt && lanSt.enabled
+      ? el(
+          'div',
+          { className: 'lan-qr-row' },
+          qrSvg ? el('div', { className: 'qr-frame' }, qrSvg) : null,
+          el(
+            'div',
+            { className: 'lan-meta' },
+            el('div', { className: 'set-title', text: '手机相机扫码直达' }),
+            el('div', { className: 'mono lan-url', text: lanSt.url || '' }),
+            el('button', {
+              type: 'button',
+              className: 'btn',
+              text: '复制带 Token 访问地址',
+              onClick: async () => {
+                if (navigator.clipboard && lanSt.url) {
+                  await navigator.clipboard.writeText(lanSt.url);
+                  showToast('已复制局域网授权链接');
+                }
+              },
+            })
+          )
+        )
+      : null
+  );
+
+  return el('div', { className: 'page-body' }, syncPanel, lanPanel);
+}
+
 function render() {
   const root = document.getElementById('root');
   if (!root || !state.snapshot) return;
@@ -1193,9 +1473,13 @@ function render() {
   const topbar = renderTopbar(snap);
   const body = state.view === 'engines'
     ? renderEnginesView(snap)
-    : state.view === 'settings'
-      ? renderSettingsView(snap)
-      : renderHandoffView(snap);
+    : state.view === 'compare'
+      ? renderCompareView(snap)
+      : state.view === 'collab'
+        ? renderCollabView(snap)
+        : state.view === 'settings'
+          ? renderSettingsView(snap)
+          : renderHandoffView(snap);
 
   root.appendChild(el('div', { className: 'app-shell' }, sidebar, el('main', { className: 'main-area' }, topbar, body)));
 

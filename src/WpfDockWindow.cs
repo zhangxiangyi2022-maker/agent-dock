@@ -635,33 +635,105 @@ namespace AgentDock
                 UsageLedger lg = _snapshot.ledger;
                 Border ledgerRow = new Border
                 {
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(9, 5, 9, 5),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 8, 10, 8),
                     Margin = new Thickness(0, 0, 0, 8),
-                    Background = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
+                    Background = new SolidColorBrush(Color.FromArgb(24, 15, 23, 42)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
                     BorderThickness = new Thickness(0.8)
                 };
-                DockPanel lgDock = new DockPanel();
-                TextBlock costTb = new TextBlock
+                StackPanel lgStack = new StackPanel();
+
+                DockPanel topHead = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                StackPanel rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                rightActions.Children.Add(new TextBlock
                 {
-                    Text = string.Format("折算 ${0:0.00} · 省 ${1:0.00}", lg.estimatedApiCostUsd, lg.estimatedCacheSavedUsd),
+                    Text = string.Format("{0} 请求 · ~${1:0.00}", lg.allTimeRequests, lg.estimatedApiCostUsd),
                     FontFamily = MonoFont,
                     FontSize = 10,
                     Foreground = new SolidColorBrush(Color.FromRgb(110, 231, 183)),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                DockPanel.SetDock(costTb, Dock.Right);
-                lgDock.Children.Add(costTb);
-                lgDock.Children.Add(new TextBlock
-                {
-                    Text = string.Format("今日 {0} · 历史累计 {1} Token", FormatTokensShort(lg.todayGrossTokens), FormatTokensShort(lg.allTimeGrossTokens)),
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Color.FromArgb(235, 244, 244, 245)),
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0)
                 });
-                ledgerRow.Child = lgDock;
+                Button copyRptBtn = MakeSheerPillButton(
+                    new TextBlock { Text = "战报", FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White },
+                    new Thickness(6, 2, 6, 2),
+                    false
+                );
+                copyRptBtn.ToolTip = "一键复制消费战报到剪贴板";
+                copyRptBtn.Click += delegate(object s, RoutedEventArgs e)
+                {
+                    e.Handled = true;
+                    try { Clipboard.SetText(TelemetryScanner.BuildUsageReportText(_snapshot)); } catch { }
+                };
+                rightActions.Children.Add(copyRptBtn);
+                DockPanel.SetDock(rightActions, Dock.Right);
+                topHead.Children.Add(rightActions);
+
+                StackPanel heroSp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+                heroSp.Children.Add(new TextBlock
+                {
+                    Text = FormatTokensShort(lg.allTimeGrossTokens),
+                    FontSize = 15,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = Brushes.White
+                });
+                heroSp.Children.Add(new TextBlock
+                {
+                    Text = " tokens",
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
+                    Margin = new Thickness(3, 0, 0, 1.5)
+                });
+                topHead.Children.Add(heroSp);
+                lgStack.Children.Add(topHead);
+
+                if (lg.last14Days != null && lg.last14Days.Count > 0)
+                {
+                    long max14 = 1;
+                    for (int d = 0; d < lg.last14Days.Count; d++)
+                    {
+                        long t = lg.last14Days[d].netTokens + lg.last14Days[d].cachedTokens;
+                        if (t > max14) max14 = t;
+                    }
+                    Grid spark = new Grid { Height = 20, Margin = new Thickness(0, 0, 0, 6) };
+                    for (int d = 0; d < lg.last14Days.Count; d++)
+                    {
+                        spark.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        long t = lg.last14Days[d].netTokens + lg.last14Days[d].cachedTokens;
+                        bool isToday = (d == lg.last14Days.Count - 1);
+                        double bh = t <= 0 ? 2.0 : Math.Max(4.0, 18.0 * ((double)t / max14));
+                        Border bar = new Border
+                        {
+                            Height = bh,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            Margin = new Thickness(1.5, 0, 1.5, 0),
+                            CornerRadius = new CornerRadius(2),
+                            Background = new SolidColorBrush(isToday
+                                ? Color.FromRgb(34, 211, 238)
+                                : (t > 0 ? Color.FromArgb(230, 248, 250, 252) : Color.FromArgb(42, 255, 255, 255)))
+                        };
+                        Grid.SetColumn(bar, d);
+                        spark.Children.Add(bar);
+                    }
+                    lgStack.Children.Add(spark);
+                }
+
+                Grid stats4 = new Grid();
+                string[] lbl4 = new string[] { "今日", "近 7 天", "本月", "累计" };
+                string[] val4 = new string[] { FormatTokensShort(lg.todayGrossTokens), FormatTokensShort(lg.weekGrossTokens), FormatTokensShort(lg.monthGrossTokens), FormatTokensShort(lg.allTimeGrossTokens) };
+                for (int c = 0; c < 4; c++)
+                {
+                    stats4.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    StackPanel cell = new StackPanel();
+                    cell.Children.Add(new TextBlock { Text = lbl4[c], FontSize = 9, Foreground = new SolidColorBrush(Color.FromArgb(165, 212, 212, 216)) });
+                    cell.Children.Add(new TextBlock { Text = val4[c], FontFamily = MonoFont, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+                    Grid.SetColumn(cell, c);
+                    stats4.Children.Add(cell);
+                }
+                lgStack.Children.Add(stats4);
+
+                ledgerRow.Child = lgStack;
                 foot.Children.Add(ledgerRow);
             }
 

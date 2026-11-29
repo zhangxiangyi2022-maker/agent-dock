@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -25,9 +26,16 @@ namespace AgentDock
         private readonly object _snapLock = new object();
         private volatile bool _stopped;
         private Thread _loopThread;
+        private TcpListener _lanListener;
+        private Thread _lanThread;
+        private int _lanPort;
+        private string _lanIp = "127.0.0.1";
+        private readonly object _lanLock = new object();
 
         public int Port { get { return _port; } }
         public string Token { get { return _token; } }
+        public int LanPort { get { return _lanPort; } }
+        public string LanIp { get { return _lanIp; } }
 
         public LocalWebServer(
             AppSettings settings,
@@ -49,6 +57,11 @@ namespace AgentDock
             _loopThread = new Thread(ListenLoop);
             _loopThread.IsBackground = true;
             _loopThread.Start();
+
+            if (_settings.lanRemoteEnabled)
+            {
+                SyncLanGateway(true);
+            }
         }
 
         private static string GenerateToken()
@@ -482,6 +495,11 @@ namespace AgentDock
                                 }
                             }
                         }
+                        if (body.ContainsKey("lanRemoteEnabled"))
+                        {
+                            _settings.lanRemoteEnabled = DictBool(body, "lanRemoteEnabled", false);
+                            SyncLanGateway(_settings.lanRemoteEnabled);
+                        }
                         if (body.ContainsKey("startupEnabled"))
                         {
                             ShortcutHelper.SetStartupEnabled(DictBool(body, "startupEnabled", false));
@@ -524,6 +542,69 @@ namespace AgentDock
                         WriteJson(res, ok ? 200 : 500, new { ok = ok, message = msg, snapshot = snap });
                         return;
                     }
+
+                    if (req.HttpMethod == "GET" && path == "/api/sync/status")
+                    {
+                        WriteJson(res, 200, AgentSync.Inspect(_settings.workspaceDir));
+                        return;
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/sync/rules")
+                    {
+                        Dictionary<string, object> body = ReadJsonBody(req);
+                        string srcRule = DictStr(body, "sourceRule", "");
+                        string msg;
+                        bool ok = AgentSync.SyncWorkspaceRules(_settings.workspaceDir, srcRule, out msg);
+                        WriteJson(res, ok ? 200 : 400, new { ok = ok, message = msg, status = AgentSync.Inspect(_settings.workspaceDir) });
+                        return;
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/sync/mcp")
+                    {
+                        string msg;
+                        bool ok = AgentSync.SyncJsonMcpConfigs(out msg);
+                        WriteJson(res, ok ? 200 : 400, new { ok = ok, message = msg, status = AgentSync.Inspect(_settings.workspaceDir) });
+                        return;
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/peer/ask")
+                    {
+                        Dictionary<string, object> body = ReadJsonBody(req);
+                        string eng = DictStr(body, "engine", "codex");
+                        string prompt = DictStr(body, "prompt", "");
+                        PeerRunResult r = PeerRunner.RunSinglePeer(eng, _settings.workspaceDir, prompt, _settings, 45000);
+                        WriteJson(res, 200, r);
+                        return;
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/peer/compare")
+                    {
+                        Dictionary<string, object> body = ReadJsonBody(req);
+                        string left = DictStr(body, "leftEngine", "claude");
+                        string right = DictStr(body, "rightEngine", "codex");
+                        string prompt = DictStr(body, "prompt", "");
+                        DualCompareResult dc = PeerRunner.RunParallelCompare(left, right, _settings.workspaceDir, prompt, _settings, 45000);
+                        WriteJson(res, 200, dc);
+                        return;
+                    }
+
+                    if (req.HttpMethod == "GET" && path == "/api/lan/status")
+                    {
+                        WriteJson(res, 200, BuildLanStatusPayload());
+                        return;
+                    }
+
+                    if (req.HttpMethod == "POST" && path == "/api/lan/toggle")
+                    {
+                        Dictionary<string, object> body = ReadJsonBody(req);
+                        bool target = body.ContainsKey("enabled") ? DictBool(body, "enabled", false) : !_settings.lanRemoteEnabled;
+                        _settings.lanRemoteEnabled = target;
+                        SettingsStore.Save(_settings);
+                        SyncLanGateway(target);
+                        if (_onSettingsUpdated != null) _onSettingsUpdated();
+                        WriteJson(res, 200, BuildLanStatusPayload());
+                        return;
+                    }
                 }
 
                 WriteJson(res, 404, new { error = "not_found" });
@@ -535,9 +616,205 @@ namespace AgentDock
             }
         }
 
+        public static string DetectPrimaryLanIpv4()
+        {
+            try
+            {
+                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                string fallback = "";
+                for (int i = 0; i < nics.Length; i++)
+                {
+                    NetworkInterface nic = nics[i];
+                    if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback || nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    string desc = (nic.Description ?? "") + " " + (nic.Name ?? "");
+                    bool isVirt = desc.IndexOf("vEthernet", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("WSL", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("Hyper-V", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    IPInterfaceProperties props = nic.GetIPProperties();
+                    for (int j = 0; j < props.UnicastAddresses.Count; j++)
+                    {
+                        UnicastIPAddressInformation ua = props.UnicastAddresses[j];
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("169.254.") || ip == "127.0.0.1") continue;
+                        if (!isVirt && (ip.StartsWith("192.168.") || ip.StartsWith("10.") || ip.StartsWith("172.")))
+                        {
+                            return ip;
+                        }
+                        if (string.IsNullOrEmpty(fallback)) fallback = ip;
+                    }
+                }
+                if (!string.IsNullOrEmpty(fallback)) return fallback;
+            }
+            catch { }
+            return "127.0.0.1";
+        }
+
+        public Dictionary<string, object> BuildLanStatusPayload()
+        {
+            bool running = _lanListener != null && _lanPort > 0;
+            string url = running
+                ? string.Format("http://{0}:{1}/#token={2}", _lanIp, _lanPort, Uri.EscapeDataString(_token))
+                : string.Format("http://127.0.0.1:{0}/#token={1}", _port, Uri.EscapeDataString(_token));
+            QrMatrixResult qr = null;
+            try { qr = QrEncoder.Encode(url); } catch { }
+            return new Dictionary<string, object>
+            {
+                { "enabled", running },
+                { "ip", _lanIp },
+                { "port", running ? _lanPort : _port },
+                { "url", url },
+                { "qr", qr }
+            };
+        }
+
+        // Non-admin Windows LAN gateway: binds TcpListener(IPAddress.Any, 0) without HttpListener netsh ACL errors
+        public void SyncLanGateway(bool enable)
+        {
+            lock (_lanLock)
+            {
+                if (!enable)
+                {
+                    if (_lanListener != null)
+                    {
+                        try { _lanListener.Stop(); } catch { }
+                        _lanListener = null;
+                    }
+                    _lanPort = 0;
+                    return;
+                }
+                if (_lanListener != null && _lanPort > 0) return;
+
+                try
+                {
+                    _lanIp = DetectPrimaryLanIpv4();
+                    TcpListener tl = new TcpListener(IPAddress.Any, 0);
+                    tl.Start();
+                    _lanPort = ((IPEndPoint)tl.LocalEndpoint).Port;
+                    _lanListener = tl;
+                    _lanThread = new Thread(LanProxyLoop);
+                    _lanThread.IsBackground = true;
+                    _lanThread.Start();
+                }
+                catch
+                {
+                    _lanListener = null;
+                    _lanPort = 0;
+                }
+            }
+        }
+
+        private void LanProxyLoop()
+        {
+            while (!_stopped)
+            {
+                TcpListener cur;
+                lock (_lanLock) { cur = _lanListener; }
+                if (cur == null) break;
+                try
+                {
+                    TcpClient remote = cur.AcceptTcpClient();
+                    ThreadPool.QueueUserWorkItem(delegate { ForwardLanClient(remote); });
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        }
+
+        private void ForwardLanClient(TcpClient remote)
+        {
+            using (remote)
+            {
+                try
+                {
+                    remote.ReceiveTimeout = 10000;
+                    remote.SendTimeout = 10000;
+                    NetworkStream rStream = remote.GetStream();
+
+                    // Read initial HTTP request headers to rewrite Host -> 127.0.0.1:<_port> (required by HttpListener)
+                    MemoryStream hdrBuf = new MemoryStream();
+                    byte[] one = new byte[1];
+                    int headerEnd = -1;
+                    int bRead;
+                    while (hdrBuf.Length < 32768 && (bRead = rStream.Read(one, 0, 1)) > 0)
+                    {
+                        hdrBuf.WriteByte(one[0]);
+                        byte[] arr = hdrBuf.GetBuffer();
+                        int len = (int)hdrBuf.Length;
+                        if (len >= 4 && arr[len - 4] == 13 && arr[len - 3] == 10 && arr[len - 2] == 13 && arr[len - 1] == 10)
+                        {
+                            headerEnd = len;
+                            break;
+                        }
+                    }
+                    if (headerEnd <= 0) return;
+
+                    string rawHdr = Encoding.ASCII.GetString(hdrBuf.ToArray());
+                    string[] lines = rawHdr.Split(new string[] { "\r\n" }, StringSplitOptions.None);
+                    if (lines.Length == 0) return;
+
+                    StringBuilder outHdr = new StringBuilder();
+                    outHdr.Append(lines[0]).Append("\r\n");
+                    int contentLen = 0;
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        string ln = lines[i];
+                        if (string.IsNullOrEmpty(ln)) continue;
+                        if (ln.StartsWith("Host:", StringComparison.OrdinalIgnoreCase)
+                            || ln.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        if (ln.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int.TryParse(ln.Substring(15).Trim(), out contentLen);
+                        }
+                        outHdr.Append(ln).Append("\r\n");
+                    }
+                    outHdr.Append("Host: 127.0.0.1:").Append(_port).Append("\r\n");
+                    outHdr.Append("Connection: close\r\n\r\n");
+
+                    byte[] reqBody = new byte[Math.Max(0, Math.Min(contentLen, 4 * 1024 * 1024))];
+                    int bodyRead = 0;
+                    while (bodyRead < reqBody.Length)
+                    {
+                        int n = rStream.Read(reqBody, bodyRead, reqBody.Length - bodyRead);
+                        if (n <= 0) break;
+                        bodyRead += n;
+                    }
+
+                    using (TcpClient local = new TcpClient("127.0.0.1", _port))
+                    {
+                        local.ReceiveTimeout = 50000;
+                        local.SendTimeout = 15000;
+                        NetworkStream lStream = local.GetStream();
+                        byte[] hBytes = Encoding.ASCII.GetBytes(outHdr.ToString());
+                        lStream.Write(hBytes, 0, hBytes.Length);
+                        if (bodyRead > 0) lStream.Write(reqBody, 0, bodyRead);
+                        lStream.Flush();
+
+                        byte[] bufDown = new byte[16384];
+                        int m;
+                        while ((m = lStream.Read(bufDown, 0, bufDown.Length)) > 0)
+                        {
+                            rStream.Write(bufDown, 0, m);
+                        }
+                        rStream.Flush();
+                    }
+                }
+                catch { }
+            }
+        }
+
         public void Dispose()
         {
             _stopped = true;
+            SyncLanGateway(false);
             try { _listener.Stop(); } catch { }
             try { _listener.Close(); } catch { }
         }

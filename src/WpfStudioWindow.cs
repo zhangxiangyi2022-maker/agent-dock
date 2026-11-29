@@ -42,6 +42,14 @@ namespace AgentDock
         private string _distilledBriefText = "";
         private bool _summarizing;
 
+        private string _compareLeft = "claude";
+        private string _compareRight = "codex";
+        private string _comparePrompt = "";
+        private bool _comparing;
+        private DualCompareResult _compareResult;
+        private SyncReport _syncCache;
+        private Dictionary<string, object> _lanCache;
+
         private readonly Border _shellRoot;
         private readonly RadialGradientBrush _shellRimBrush;
         private readonly RadialGradientBrush _shellGlareBrush;
@@ -66,6 +74,7 @@ namespace AgentDock
         public event Action RefreshRequested;
         public event Action SettingsChanged;
         public event Action OpenWebRequested;
+        public Func<bool?, Dictionary<string, object>> LanGatewayCallback;
 
         public WpfStudioWindow(AppSettings settings)
         {
@@ -157,7 +166,7 @@ namespace AgentDock
                 BorderThickness = new Thickness(0.8),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "v1.2", FontFamily = MonoFont, FontSize = 10, Foreground = new SolidColorBrush(Color.FromArgb(210, 228, 228, 231)) }
+                Child = new TextBlock { Text = "v1.4", FontFamily = MonoFont, FontSize = 10, Foreground = new SolidColorBrush(Color.FromArgb(210, 228, 228, 231)) }
             };
             DockPanel.SetDock(verTag, Dock.Right);
             brandRow.Children.Add(verTag);
@@ -657,9 +666,11 @@ namespace AgentDock
                 _claritySegHost.Children.Add(b);
             }
 
-            // 2. Sidebar Navigation (4 Clean Views)
+            // 2. Sidebar Navigation (Clean 5 Views)
             _sidebarNavHost.Children.Clear();
             AddSidebarNavItem("跨端接力", "handoff", sessions.Count.ToString());
+            AddSidebarNavItem("双模对比 PK", "compare", "");
+            AddSidebarNavItem("同步与手机", "collab", "");
             int runCnt = 0;
             int warnCnt = 0;
             EngineTelemetry idleBest = null;
@@ -756,7 +767,9 @@ namespace AgentDock
                 : (snap.workspaceDir ?? "本地工作区");
 
             // 4. Header Title & Hint
-            if (_view == "engines") _topTitleTb.Text = "Token 用量账单与 5h 监控";
+            if (_view == "engines") _topTitleTb.Text = "Token 战报与 5h 监控";
+            else if (_view == "compare") _topTitleTb.Text = "双模型并发对照 (PK)";
+            else if (_view == "collab") _topTitleTb.Text = "AgentSync 同步 · 手机扫码控制";
             else if (_view == "settings") _topTitleTb.Text = "偏好设置";
             else _topTitleTb.Text = "跨端无损接力";
 
@@ -787,6 +800,8 @@ namespace AgentDock
 
             // 5. Render Active View Body
             if (_view == "engines") _bodyHost.Child = BuildEnginesView(snap);
+            else if (_view == "compare") _bodyHost.Child = BuildCompareView(snap);
+            else if (_view == "collab") _bodyHost.Child = BuildCollabView(snap);
             else if (_view == "settings") _bodyHost.Child = BuildSettingsView(snap);
             else _bodyHost.Child = BuildHandoffView(snap);
         }
@@ -1414,92 +1429,145 @@ namespace AgentDock
             kpiBox.Child = kpiGrid;
             root.Children.Add(kpiBox);
 
-            // 2. 7-Day Daily Token Usage Bar Strip
-            if (ledger.last7Days != null && ledger.last7Days.Count > 0)
+            // 2. 14-Day Precision Token Report Card (matching @ikunapi / Swiss Precision dark widget layout!)
+            List<DailyUsageBucket> buckets14 = (ledger.last14Days != null && ledger.last14Days.Count > 0) ? ledger.last14Days : ledger.last7Days;
+            if (buckets14 != null && buckets14.Count > 0)
             {
-                Border trendBox = new Border
+                Border reportCard = new Border
                 {
                     CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(18, 12, 18, 12),
-                    Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
+                    Padding = new Thickness(18, 14, 18, 14),
+                    Background = new SolidColorBrush(Color.FromArgb(30, 12, 16, 24)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
                     BorderThickness = new Thickness(1),
                     Margin = new Thickness(0, 0, 0, 14)
                 };
-                StackPanel trendSp = new StackPanel();
-                DockPanel tHead = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-                TextBlock wkTb = new TextBlock
-                {
-                    Text = "7 日净消耗合计: " + FormatTokens(ledger.weekNetTokens),
-                    FontFamily = MonoFont,
-                    FontSize = 11,
-                    Foreground = new SolidColorBrush(Color.FromArgb(200, 186, 230, 253))
-                };
-                DockPanel.SetDock(wkTb, Dock.Right);
-                tHead.Children.Add(wkTb);
-                tHead.Children.Add(new TextBlock
-                {
-                    Text = "近 7 日每日 Token 消耗趋势 (净消耗 + 缓存命中)",
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = Brushes.White
-                });
-                trendSp.Children.Add(tHead);
+                StackPanel repSp = new StackPanel();
 
-                long maxDay = 1;
-                for (int i = 0; i < ledger.last7Days.Count; i++)
+                // Header row: Month pill + Copy Report + Save PNG
+                DockPanel repHead = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                StackPanel repBtns = new StackPanel { Orientation = Orientation.Horizontal };
+                Button copyRptBtn = MakePillButton("复制战报", new Thickness(9, 3.5, 9, 3.5), false);
+                copyRptBtn.Margin = new Thickness(0, 0, 6, 0);
+                copyRptBtn.Click += delegate
                 {
-                    long tot = ledger.last7Days[i].netTokens + ledger.last7Days[i].cachedTokens;
+                    try
+                    {
+                        System.Windows.Clipboard.SetText(TelemetryScanner.BuildUsageReportText(snap));
+                        ShowToast("已复制 14 天消费战报到剪贴板，可直接贴到 X / 微信");
+                    }
+                    catch { }
+                };
+                repBtns.Children.Add(copyRptBtn);
+
+                Button saveCardBtn = MakePillButton("导出战报图 PNG", new Thickness(9, 3.5, 9, 3.5), true);
+                saveCardBtn.Click += delegate
+                {
+                    try
+                    {
+                        string deskPng = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "AgentDock-Usage-Report.png");
+                        WpfDockWindow.SaveElementOverWallpaperPng(reportCard, deskPng, 18);
+                        ShowToast("战报图已导出到桌面 AgentDock-Usage-Report.png");
+                    }
+                    catch (Exception ex) { ShowToast("导出失败: " + ex.Message); }
+                };
+                repBtns.Children.Add(saveCardBtn);
+                DockPanel.SetDock(repBtns, Dock.Right);
+                repHead.Children.Add(repBtns);
+
+                StackPanel repTitleLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                repTitleLeft.Children.Add(new TextBlock { Text = "Token 精密战报", FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 8, 0) });
+                repTitleLeft.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(6, 1.5, 6, 1.5),
+                    Background = new SolidColorBrush(Color.FromArgb(40, 56, 189, 248)),
+                    Child = new TextBlock { Text = DateTime.Now.ToString("yyyy-MM"), FontFamily = MonoFont, FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(125, 211, 252)) }
+                });
+                repHead.Children.Add(repTitleLeft);
+                repSp.Children.Add(repHead);
+
+                // Hero row: Giant Total Tokens + Requests/Cost on right
+                DockPanel heroRow = new DockPanel { Margin = new Thickness(0, 2, 0, 10) };
+                StackPanel reqCost = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                reqCost.Children.Add(new TextBlock { Text = string.Format("{0:N0} 请求数", ledger.allTimeRequests), FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Right, Foreground = new SolidColorBrush(Color.FromArgb(225, 244, 244, 245)) });
+                reqCost.Children.Add(new TextBlock { Text = string.Format("~${0:0.00}", ledger.estimatedApiCostUsd), FontFamily = MonoFont, FontSize = 12.5, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Right, Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128)) });
+                DockPanel.SetDock(reqCost, Dock.Right);
+                heroRow.Children.Add(reqCost);
+
+                StackPanel heroLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+                heroLeft.Children.Add(new TextBlock { Text = FormatTokens(ledger.allTimeGrossTokens), FontSize = 26, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+                heroLeft.Children.Add(new TextBlock { Text = " tokens", FontSize = 12, Foreground = new SolidColorBrush(Color.FromArgb(190, 212, 212, 216)), Margin = new Thickness(5, 0, 0, 4) });
+                heroRow.Children.Add(heroLeft);
+                repSp.Children.Add(heroRow);
+
+                // 14-day white + cyan today pill bars
+                repSp.Children.Add(new TextBlock { Text = "近 14 天趋势", FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(190, 228, 228, 231)), Margin = new Thickness(0, 0, 0, 6) });
+                long maxDay = 1;
+                for (int i = 0; i < buckets14.Count; i++)
+                {
+                    long tot = buckets14[i].netTokens + buckets14[i].cachedTokens;
                     if (tot > maxDay) maxDay = tot;
                 }
-
-                Grid barsGrid = new Grid { Height = 82 };
-                for (int i = 0; i < ledger.last7Days.Count; i++)
+                Grid barsGrid = new Grid { Height = 58, Margin = new Thickness(0, 0, 0, 12) };
+                for (int i = 0; i < buckets14.Count; i++)
                 {
                     barsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    DailyUsageBucket b = ledger.last7Days[i];
-                    long dayTot = b.netTokens + b.cachedTokens;
-                    bool isToday = (i == ledger.last7Days.Count - 1);
-                    double barH = dayTot <= 0 ? 3.0 : Math.Max(6.0, 44.0 * ((double)dayTot / maxDay));
-
-                    StackPanel colSp = new StackPanel
-                    {
-                        VerticalAlignment = VerticalAlignment.Bottom,
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        Margin = new Thickness(6, 0, 6, 0)
-                    };
-                    colSp.Children.Add(new TextBlock
-                    {
-                        Text = dayTot > 0 ? FormatTokens(dayTot) : "-",
-                        FontFamily = MonoFont,
-                        FontSize = 10,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Foreground = new SolidColorBrush(isToday ? Color.FromRgb(125, 211, 252) : Color.FromArgb(190, 228, 228, 231)),
-                        Margin = new Thickness(0, 0, 0, 4)
-                    });
-                    colSp.Children.Add(new Border
+                    long dayTot = buckets14[i].netTokens + buckets14[i].cachedTokens;
+                    bool isToday = (i == buckets14.Count - 1);
+                    double barH = dayTot <= 0 ? 3.0 : Math.Max(6.0, 52.0 * ((double)dayTot / maxDay));
+                    Border bar = new Border
                     {
                         Height = barH,
+                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Margin = new Thickness(3, 0, 3, 0),
                         CornerRadius = new CornerRadius(3.5),
+                        ToolTip = string.Format("{0}: {1}", buckets14[i].date, FormatTokens(dayTot)),
                         Background = new SolidColorBrush(isToday
-                            ? Color.FromRgb(56, 189, 248)
-                            : (dayTot > 0 ? Color.FromArgb(175, 59, 130, 246) : Color.FromArgb(35, 255, 255, 255)))
-                    });
-                    colSp.Children.Add(new TextBlock
-                    {
-                        Text = isToday ? "今日" : (b.shortLabel ?? b.date),
-                        FontFamily = MonoFont,
-                        FontSize = 10,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Foreground = new SolidColorBrush(Color.FromArgb(175, 212, 212, 216)),
-                        Margin = new Thickness(0, 4, 0, 0)
-                    });
-                    Grid.SetColumn(colSp, i);
-                    barsGrid.Children.Add(colSp);
+                            ? Color.FromRgb(34, 211, 238)
+                            : (dayTot > 0 ? Color.FromRgb(241, 245, 249) : Color.FromArgb(46, 255, 255, 255)))
+                    };
+                    Grid.SetColumn(bar, i);
+                    barsGrid.Children.Add(bar);
                 }
-                trendSp.Children.Add(barsGrid);
-                trendBox.Child = trendSp;
-                root.Children.Add(trendBox);
+                repSp.Children.Add(barsGrid);
+
+                // 4 KPI columns with hairline separators (今日 | 近7天 | 本月 | 累计总量)
+                Grid cols4 = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+                string[] c4Labels = new string[] { "今日", "近 7 天", "本月", "累计总量" };
+                string[] c4Vals = new string[] { FormatTokens(ledger.todayGrossTokens), FormatTokens(ledger.weekGrossTokens), FormatTokens(ledger.monthGrossTokens), FormatTokens(ledger.allTimeGrossTokens) };
+                for (int c = 0; c < 4; c++)
+                {
+                    cols4.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    Border cellWrap = new Border
+                    {
+                        Padding = new Thickness(c == 0 ? 0 : 12, 0, 8, 0),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
+                        BorderThickness = new Thickness(c == 0 ? 0 : 1, 0, 0, 0)
+                    };
+                    StackPanel cellSp = new StackPanel();
+                    cellSp.Children.Add(new TextBlock { Text = c4Labels[c], FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromArgb(180, 212, 212, 216)) });
+                    cellSp.Children.Add(new TextBlock { Text = c4Vals[c], FontFamily = MonoFont, FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.White, Margin = new Thickness(0, 2, 0, 0) });
+                    cellWrap.Child = cellSp;
+                    Grid.SetColumn(cellWrap, c);
+                    cols4.Children.Add(cellWrap);
+                }
+                repSp.Children.Add(cols4);
+
+                repSp.Children.Add(new TextBlock
+                {
+                    Text = string.Format("缓存读取 {0}    未缓存输入 {1}    总输出 {2}    ·    近 14 天活跃 {3} 天",
+                        FormatTokens(ledger.allTimeCachedTokens),
+                        FormatTokens(ledger.allTimeInputTokens),
+                        FormatTokens(ledger.allTimeOutputTokens),
+                        ledger.activeDays14d),
+                    FontFamily = MonoFont,
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromArgb(195, 228, 228, 231))
+                });
+
+                reportCard.Child = repSp;
+                root.Children.Add(reportCard);
             }
 
             // 3. 5-Engine List with Desktop/CLI Badges & All-Time Cumulative Tokens
@@ -1658,6 +1726,356 @@ namespace AgentDock
             b.Child = sp;
             Grid.SetColumn(b, col);
             grid.Children.Add(b);
+        }
+
+        private UIElement BuildCompareView(DesktopSnapshot snap)
+        {
+            DockPanel root = new DockPanel { Margin = new Thickness(22, 16, 22, 18) };
+
+            Border topCtrl = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 12, 14, 12),
+                Background = new SolidColorBrush(Color.FromArgb(20, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            StackPanel ctrlSp = new StackPanel();
+            DockPanel pickRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            Button runPkBtn = MakePillButton(_comparing ? "并发对比中..." : "⚡ 并发双机 PK (只读沙箱)", new Thickness(12, 5, 12, 5), true);
+            runPkBtn.IsEnabled = !_comparing;
+            DockPanel.SetDock(runPkBtn, Dock.Right);
+            pickRow.Children.Add(runPkBtn);
+
+            StackPanel sidePicks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string[] peerIds = new string[] { "claude", "codex", "gemini", "deepseek" };
+            string[] peerNames = new string[] { "Claude", "Codex", "Gemini", "DeepSeek" };
+            sidePicks.Children.Add(new TextBlock { Text = "左侧:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(180, 212, 212, 216)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            for (int i = 0; i < peerIds.Length; i++)
+            {
+                string pid = peerIds[i];
+                Button b = MakePillButton(peerNames[i], new Thickness(8, 3.5, 8, 3.5), _compareLeft == pid);
+                b.Margin = new Thickness(0, 0, 3, 0);
+                b.Click += delegate { _compareLeft = pid; RebuildAll(); };
+                sidePicks.Children.Add(b);
+            }
+            sidePicks.Children.Add(new TextBlock { Text = "VS", FontFamily = MonoFont, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(125, 211, 252)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) });
+            for (int i = 0; i < peerIds.Length; i++)
+            {
+                string pid = peerIds[i];
+                Button b = MakePillButton(peerNames[i], new Thickness(8, 3.5, 8, 3.5), _compareRight == pid);
+                b.Margin = new Thickness(0, 0, 3, 0);
+                b.Click += delegate { _compareRight = pid; RebuildAll(); };
+                sidePicks.Children.Add(b);
+            }
+            pickRow.Children.Add(sidePicks);
+            ctrlSp.Children.Add(pickRow);
+
+            TextBox pkInput = new TextBox
+            {
+                Text = _comparePrompt ?? "",
+                Height = 32,
+                Padding = new Thickness(10, 6, 10, 4),
+                FontSize = 12.5,
+                Foreground = Brushes.White,
+                CaretBrush = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+                BorderThickness = new Thickness(1)
+            };
+            pkInput.TextChanged += delegate { _comparePrompt = pkInput.Text; };
+            ctrlSp.Children.Add(pkInput);
+
+            runPkBtn.Click += delegate
+            {
+                string q = (_comparePrompt ?? "").Trim();
+                if (string.IsNullOrEmpty(q))
+                {
+                    ShowToast("请先输入需要双模型同台对比的问题或 Diff 审查目标");
+                    return;
+                }
+                _comparing = true;
+                RebuildAll();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    DualCompareResult res = PeerRunner.RunParallelCompare(_compareLeft, _compareRight, _settings.workspaceDir, q, _settings, 45000);
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        _compareResult = res;
+                        _comparing = false;
+                        RebuildAll();
+                        ShowToast("双模型并发 PK 完成，已生成可读对比结果");
+                    });
+                });
+            };
+
+            if (_compareResult != null && !string.IsNullOrEmpty(_compareResult.verifyChecklist))
+            {
+                ctrlSp.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 8, 0, 0),
+                    Background = new SolidColorBrush(Color.FromArgb(28, 56, 189, 248)),
+                    Child = new TextBlock { Text = _compareResult.verifyChecklist, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(186, 230, 253)), TextWrapping = TextWrapping.Wrap }
+                });
+            }
+            topCtrl.Child = ctrlSp;
+            DockPanel.SetDock(topCtrl, Dock.Top);
+            root.Children.Add(topCtrl);
+
+            if (_compareResult == null)
+            {
+                root.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(24),
+                    Background = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    Child = new TextBlock
+                    {
+                        Text = "选择左右两位 AI 引擎并输入同一问题（自动附带当前工作区 Git Diff 摘要），点击「并发双机 PK」即可在只读沙箱里同屏对比回答与修改建议（对标 f5 + Addy Osmani 核对机制）。",
+                        FontSize = 12.5,
+                        Foreground = new SolidColorBrush(Color.FromArgb(185, 228, 228, 231)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+                return root;
+            }
+
+            Grid cols = new Grid();
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            PeerRunResult[] sides = new PeerRunResult[] { _compareResult.left, _compareResult.right };
+            for (int i = 0; i < 2; i++)
+            {
+                PeerRunResult side = sides[i] ?? new PeerRunResult { engineId = "?", output = "" };
+                Border pane = new Border
+                {
+                    CornerRadius = new CornerRadius(10),
+                    Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)),
+                    BorderThickness = new Thickness(1)
+                };
+                DockPanel dp = new DockPanel();
+                Border head = new Border
+                {
+                    Padding = new Thickness(14, 10, 14, 10),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+                    BorderThickness = new Thickness(0, 0, 0, 1)
+                };
+                DockPanel hdp = new DockPanel();
+                string sideCopyText = side.output ?? "";
+                Button cpSideBtn = MakePillButton("复制", new Thickness(8, 3, 8, 3), false);
+                cpSideBtn.Click += delegate
+                {
+                    try { System.Windows.Clipboard.SetText(sideCopyText); ShowToast("已复制该引擎回答"); } catch { }
+                };
+                DockPanel.SetDock(cpSideBtn, Dock.Right);
+                hdp.Children.Add(cpSideBtn);
+                hdp.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0} · {1:0.0}s ({2})", side.engineName ?? side.engineId, side.elapsedMs / 1000.0, side.modeUsed ?? ""),
+                    FontSize = 12,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = Brushes.White,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                head.Child = hdp;
+                DockPanel.SetDock(head, Dock.Top);
+                dp.Children.Add(head);
+
+                ScrollViewer outSv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(14, 12, 14, 12) };
+                outSv.Content = new TextBox
+                {
+                    Text = string.IsNullOrEmpty(side.output) ? "(无输出)" : side.output,
+                    IsReadOnly = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent,
+                    Foreground = new SolidColorBrush(Color.FromArgb(235, 244, 244, 245)),
+                    FontSize = 12
+                };
+                dp.Children.Add(outSv);
+                pane.Child = dp;
+                Grid.SetColumn(pane, i == 0 ? 0 : 2);
+                cols.Children.Add(pane);
+            }
+            root.Children.Add(cols);
+            return root;
+        }
+
+        private UIElement BuildCollabView(DesktopSnapshot snap)
+        {
+            if (_syncCache == null) _syncCache = AgentSync.Inspect(_settings.workspaceDir);
+            if (_lanCache == null && LanGatewayCallback != null) _lanCache = LanGatewayCallback(null);
+
+            ScrollViewer sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(22, 16, 22, 22) };
+            StackPanel root = new StackPanel();
+
+            // 1. AgentSync Section
+            Border syncCard = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 0, 14)
+            };
+            StackPanel syncList = new StackPanel();
+
+            StackPanel syncBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            Button syncRulesBtn = MakePillButton("一键对齐 4 端规则", new Thickness(11, 5, 11, 5), true);
+            syncRulesBtn.Margin = new Thickness(0, 0, 6, 0);
+            syncRulesBtn.Click += delegate
+            {
+                string msg;
+                AgentSync.SyncWorkspaceRules(_settings.workspaceDir, "", out msg);
+                _syncCache = AgentSync.Inspect(_settings.workspaceDir);
+                RebuildAll();
+                ShowToast(msg);
+            };
+            syncBtns.Children.Add(syncRulesBtn);
+
+            Button syncMcpBtn = MakePillButton("同步 JSON MCP 配置", new Thickness(11, 5, 11, 5), false);
+            syncMcpBtn.Click += delegate
+            {
+                string msg;
+                AgentSync.SyncJsonMcpConfigs(out msg);
+                _syncCache = AgentSync.Inspect(_settings.workspaceDir);
+                RebuildAll();
+                ShowToast(msg);
+            };
+            syncBtns.Children.Add(syncMcpBtn);
+            syncList.Children.Add(MakeSettingRow("AgentSync 跨工具规则与 MCP 同步", _syncCache.statusMessage, syncBtns, true));
+
+            for (int i = 0; i < _syncCache.ruleTargets.Count; i++)
+            {
+                SyncRuleTarget rt = _syncCache.ruleTargets[i];
+                Border badge = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    Background = new SolidColorBrush(rt.inSync ? Color.FromArgb(42, 16, 185, 129) : Color.FromArgb(30, 255, 255, 255)),
+                    Child = new TextBlock
+                    {
+                        Text = rt.inSync ? "✓ 已对齐" : (rt.exists ? "有差异" : "未创建"),
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(rt.inSync ? Color.FromRgb(110, 231, 183) : Color.FromArgb(200, 228, 228, 231))
+                    }
+                };
+                string desc = rt.exists ? string.Format("{0} bytes · sha {1}", rt.bytes, rt.shaShort) : "尚未在该项目目录创建（点击上方即可同步生成）";
+                syncList.Children.Add(MakeSettingRow(rt.fileName + " · " + rt.engineLabel, desc, badge, i < _syncCache.ruleTargets.Count - 1));
+            }
+            syncCard.Child = syncList;
+            root.Children.Add(syncCard);
+
+            // 2. Pocket Mobile LAN QR Section
+            bool lanOn = _lanCache != null && _lanCache.ContainsKey("enabled") && Convert.ToBoolean(_lanCache["enabled"]);
+            string lanUrl = (_lanCache != null && _lanCache.ContainsKey("url") && _lanCache["url"] != null) ? _lanCache["url"].ToString() : "";
+            QrMatrixResult qrMat = (_lanCache != null && _lanCache.ContainsKey("qr")) ? (_lanCache["qr"] as QrMatrixResult) : null;
+
+            Border lanCard = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                BorderThickness = new Thickness(1)
+            };
+            StackPanel lanSp = new StackPanel();
+            Button lanBtn = MakePillButton(lanOn ? "关闭手机远程" : "开启手机扫码连接", new Thickness(12, 5, 12, 5), lanOn);
+            lanBtn.Click += delegate
+            {
+                if (LanGatewayCallback == null)
+                {
+                    ShowToast("请在常驻托盘运行模式下开启局域网手机控制台");
+                    return;
+                }
+                _lanCache = LanGatewayCallback(!lanOn);
+                RebuildAll();
+                ShowToast(!lanOn ? "手机局域网安全网关已开启（随机 Token 鉴权）" : "已关闭局域网访问，退回 127.0.0.1");
+            };
+            lanSp.Children.Add(MakeSettingRow(
+                "Pocket 手机局域网安全扫码控制台 (零管理员权限)",
+                lanOn ? ("已绑定无线网关: " + lanUrl) : "默认仅监听 127.0.0.1；开启后可用手机在同一 Wi-Fi / Tailscale 下扫码查额度、发起 PK 或接力",
+                lanBtn,
+                lanOn
+            ));
+
+            if (lanOn && !string.IsNullOrEmpty(lanUrl))
+            {
+                DockPanel qrRow = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
+                if (qrMat != null && qrMat.size > 0 && qrMat.flatModules != null)
+                {
+                    Image qrImg = new Image
+                    {
+                        Width = 128,
+                        Height = 128,
+                        Source = RenderQrBitmap(qrMat, 128),
+                        Margin = new Thickness(0, 0, 18, 0)
+                    };
+                    RenderOptions.SetBitmapScalingMode(qrImg, BitmapScalingMode.NearestNeighbor);
+                    Border qrWrap = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(6),
+                        Background = Brushes.White,
+                        Child = qrImg,
+                        Margin = new Thickness(0, 0, 18, 0)
+                    };
+                    DockPanel.SetDock(qrWrap, Dock.Left);
+                    qrRow.Children.Add(qrWrap);
+                }
+
+                StackPanel qrMeta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                qrMeta.Children.Add(new TextBlock { Text = "手机相机扫码直达移动端控制台", FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+                qrMeta.Children.Add(new TextBlock { Text = lanUrl, FontFamily = MonoFont, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(186, 230, 253)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) });
+                Button copyLanUrlBtn = MakePillButton("复制带 Token 手机连接地址", new Thickness(11, 5, 11, 5), false);
+                copyLanUrlBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                copyLanUrlBtn.Click += delegate
+                {
+                    try { System.Windows.Clipboard.SetText(lanUrl); ShowToast("已复制手机局域网授权链接"); } catch { }
+                };
+                qrMeta.Children.Add(copyLanUrlBtn);
+                qrRow.Children.Add(qrMeta);
+                lanSp.Children.Add(qrRow);
+            }
+            lanCard.Child = lanSp;
+            root.Children.Add(lanCard);
+
+            sv.Content = root;
+            return sv;
+        }
+
+        private static BitmapSource RenderQrBitmap(QrMatrixResult qr, int pxSize)
+        {
+            int n = qr.size;
+            int pad = 2;
+            double cell = (double)pxSize / (n + pad * 2);
+            DrawingVisual dv = new DrawingVisual();
+            using (DrawingContext dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, pxSize, pxSize));
+                for (int r = 0; r < n; r++)
+                {
+                    for (int c = 0; c < n; c++)
+                    {
+                        if (qr.flatModules[r * n + c] == 1)
+                        {
+                            dc.DrawRectangle(Brushes.Black, null, new Rect((c + pad) * cell, (r + pad) * cell, cell + 0.3, cell + 0.3));
+                        }
+                    }
+                }
+            }
+            RenderTargetBitmap rtb = new RenderTargetBitmap(pxSize, pxSize, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            return rtb;
         }
 
         private UIElement BuildSettingsView(DesktopSnapshot snap)
@@ -1950,15 +2368,21 @@ namespace AgentDock
             {
                 todayNetTokens = 1280000L,
                 todayCachedTokens = 8420000L,
-                todayGrossTokens = 9700000L,
+                todayGrossTokens = 102900000L,
                 todaySessions = 5,
                 weekNetTokens = 54450000L,
-                allTimeNetTokens = 54450000L,
-                allTimeCachedTokens = 785000000L,
-                allTimeGrossTokens = 839450000L,
+                weekGrossTokens = 348100000L,
+                monthGrossTokens = 348100000L,
+                allTimeInputTokens = 20870000L,
+                allTimeOutputTokens = 2410000L,
+                allTimeNetTokens = 23280000L,
+                allTimeCachedTokens = 324820000L,
+                allTimeGrossTokens = 348100000L,
                 allTimeSessions = 164,
-                estimatedApiCostUsd = 286.40,
-                estimatedCacheSavedUsd = 1412.80
+                allTimeRequests = 1785,
+                activeDays14d = 4,
+                estimatedApiCostUsd = 177.61,
+                estimatedCacheSavedUsd = 877.01
             };
             string[] dayNames = new string[] { "11/23", "11/24", "11/25", "11/26", "11/27", "11/28", "今日" };
             long[] dayNets = new long[] { 6200000L, 11400000L, 9800000L, 7100000L, 8450000L, 10220000L, 1280000L };
@@ -1966,6 +2390,17 @@ namespace AgentDock
             for (int d = 0; d < 7; d++)
             {
                 demoSnap.ledger.last7Days.Add(new DailyUsageBucket { date = dayNames[d], shortLabel = dayNames[d], netTokens = dayNets[d], cachedTokens = dayCaches[d] });
+            }
+            long[] day14Gross = new long[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 89200000L, 38000000L, 118000000L, 102900000L };
+            for (int d = 0; d < 14; d++)
+            {
+                demoSnap.ledger.last14Days.Add(new DailyUsageBucket
+                {
+                    date = DateTime.Now.Date.AddDays(-13 + d).ToString("yyyy-MM-dd"),
+                    shortLabel = d == 13 ? "今日" : DateTime.Now.Date.AddDays(-13 + d).ToString("MM/dd"),
+                    netTokens = day14Gross[d] / 10L,
+                    cachedTokens = day14Gross[d] - (day14Gross[d] / 10L)
+                });
             }
 
             SessionSummary s1 = new SessionSummary
@@ -2032,7 +2467,40 @@ namespace AgentDock
             RenderStudioPreviewPng(demoSnap, "handoff", 26, System.IO.Path.Combine(assetsDir, "preview-crystal-studio.png"));
             RenderStudioPreviewPng(demoSnap, "engines", 26, System.IO.Path.Combine(assetsDir, "preview-engines.png"));
 
-            // 2. Build compact 4-frame animated walkthrough GIF (960x580, 1.6s frame delay)
+            // Also render showcase Collab (AgentSync + Pocket QR) PNG safely with synthetic non-real LAN URL
+            WpfStudioWindow wCollab = new WpfStudioWindow(demoSettings);
+            wCollab._view = "collab";
+            wCollab._syncCache = new SyncReport
+            {
+                workspaceDir = @"C:\Projects\distributed-kv",
+                primaryRuleFile = "AGENTS.md",
+                primaryRuleHash = "7c3a9f12",
+                statusMessage = "主规则 AGENTS.md (7c3a9f12) · 4/4 规则端已对齐 · 共 4 个 MCP 服务"
+            };
+            wCollab._syncCache.ruleTargets.Add(new SyncRuleTarget { fileName = "AGENTS.md", engineLabel = "通用 / Codex / AGY", exists = true, bytes = 2480, shaShort = "7c3a9f12", inSync = true });
+            wCollab._syncCache.ruleTargets.Add(new SyncRuleTarget { fileName = "CLAUDE.md", engineLabel = "Claude Code", exists = true, bytes = 2480, shaShort = "7c3a9f12", inSync = true });
+            wCollab._syncCache.ruleTargets.Add(new SyncRuleTarget { fileName = "GEMINI.md", engineLabel = "Gemini CLI", exists = true, bytes = 2480, shaShort = "7c3a9f12", inSync = true });
+            wCollab._syncCache.ruleTargets.Add(new SyncRuleTarget { fileName = ".cursorrules", engineLabel = "Cursor", exists = true, bytes = 2480, shaShort = "7c3a9f12", inSync = true });
+            string demoLanUrl = "http://192.168.1.88:54321/#token=demo_readonly_token";
+            wCollab.LanGatewayCallback = delegate
+            {
+                return new Dictionary<string, object>
+                {
+                    { "enabled", true },
+                    { "ip", "192.168.1.88" },
+                    { "port", 54321 },
+                    { "url", demoLanUrl },
+                    { "qr", QrEncoder.Encode(demoLanUrl) }
+                };
+            };
+            wCollab.UpdateSnapshot(demoSnap);
+            wCollab._shellRoot.Width = 1140;
+            wCollab._shellRoot.Height = 665;
+            wCollab.StepPhysics(new Point(460, 180));
+            wCollab.Content = null;
+            WpfDockWindow.SaveElementOverWallpaperPng(wCollab._shellRoot, System.IO.Path.Combine(assetsDir, "preview-collab.png"), 28);
+
+            // 2. Build 5-frame animated walkthrough GIF (Island -> Flyout -> Handoff -> 14d Report -> AgentSync & Mobile QR)
             List<BitmapSource> rawFrames = new List<BitmapSource>();
             WpfDockWindow d1 = new WpfDockWindow(demoSettings, false);
             d1.UpdateSnapshot(demoSnap);
@@ -2067,6 +2535,9 @@ namespace AgentDock
             w2.Content = null;
             rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(w2._shellRoot, 18, 0.85));
             w2.Close();
+
+            rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(wCollab._shellRoot, 18, 0.85));
+            wCollab.Close();
 
             List<byte[]> singleFrameGifs = new List<byte[]>();
             for (int f = 0; f < rawFrames.Count; f++)

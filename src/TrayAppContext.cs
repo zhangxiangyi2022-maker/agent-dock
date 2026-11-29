@@ -326,6 +326,16 @@ namespace AgentDock
                     _studioWindow = new WpfStudioWindow(_settings);
                     _studioWindow.RefreshRequested += RefreshSnapshotAsync;
                     _studioWindow.OpenWebRequested += OpenBrowserWebDashboard;
+                    _studioWindow.LanGatewayCallback = delegate(bool? toggle)
+                    {
+                        if (toggle.HasValue)
+                        {
+                            _settings.lanRemoteEnabled = toggle.Value;
+                            SettingsStore.Save(_settings);
+                            _webServer.SyncLanGateway(toggle.Value);
+                        }
+                        return _webServer.BuildLanStatusPayload();
+                    };
                     _studioWindow.SettingsChanged += delegate
                     {
                         DesktopSnapshot latest = _webServer.GetOrCollectSnapshot();

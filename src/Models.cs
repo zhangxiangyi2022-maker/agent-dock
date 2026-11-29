@@ -81,6 +81,7 @@ namespace AgentDock
         public string ollamaEndpoint { get; set; }
         public string deepseekModel { get; set; }
         public string deepseekKeyProtected { get; set; }
+        public bool lanRemoteEnabled { get; set; }
         public Dictionary<string, long> budgets5h { get; set; }
 
         public AppSettings()
@@ -122,19 +123,25 @@ namespace AgentDock
         public long todayGrossTokens { get; set; }
         public int todaySessions { get; set; }
         public long weekNetTokens { get; set; }
+        public long weekGrossTokens { get; set; }
+        public long monthGrossTokens { get; set; }
         public long allTimeInputTokens { get; set; }
         public long allTimeOutputTokens { get; set; }
         public long allTimeNetTokens { get; set; }
         public long allTimeCachedTokens { get; set; }
         public long allTimeGrossTokens { get; set; }
         public int allTimeSessions { get; set; }
+        public int allTimeRequests { get; set; }
+        public int activeDays14d { get; set; }
         public double estimatedApiCostUsd { get; set; }
         public double estimatedCacheSavedUsd { get; set; }
         public List<DailyUsageBucket> last7Days { get; set; }
+        public List<DailyUsageBucket> last14Days { get; set; }
 
         public UsageLedger()
         {
             last7Days = new List<DailyUsageBucket>();
+            last14Days = new List<DailyUsageBucket>();
         }
     }
 
