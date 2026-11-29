@@ -2068,23 +2068,90 @@ namespace AgentDock
             rawFrames.Add(WpfDockWindow.RenderElementOverWallpaperBitmap(w2._shellRoot, 18, 0.85));
             w2.Close();
 
-            GifBitmapEncoder gif = new GifBitmapEncoder();
+            List<byte[]> singleFrameGifs = new List<byte[]>();
             for (int f = 0; f < rawFrames.Count; f++)
             {
                 BitmapSource frameBmp = CenterFrameIntoUniformCanvas(rawFrames[f], 960, 580);
-                BitmapMetadata meta = null;
-                try
+                GifBitmapEncoder singleEnc = new GifBitmapEncoder();
+                singleEnc.Frames.Add(BitmapFrame.Create(frameBmp));
+                using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
                 {
-                    meta = new BitmapMetadata("gif");
-                    meta.SetQuery("/grctlext/Delay", (ushort)160);
+                    singleEnc.Save(ms);
+                    singleFrameGifs.Add(ms.ToArray());
                 }
-                catch { meta = null; }
-                gif.Frames.Add(meta != null ? BitmapFrame.Create(frameBmp, null, meta, null) : BitmapFrame.Create(frameBmp));
             }
             string gifPath = System.IO.Path.Combine(assetsDir, "demo-agentdock.gif");
-            using (System.IO.FileStream gfs = System.IO.File.Create(gifPath))
+            WriteAnimatedLoopingGif89a(gifPath, singleFrameGifs, 160);
+        }
+
+        // Assembles independent single-frame GIFs into a standard GIF89a infinite-loop animation with per-frame LCT palettes
+        private static void WriteAnimatedLoopingGif89a(string outPath, List<byte[]> frames, ushort delayCentiseconds)
+        {
+            if (frames == null || frames.Count == 0) return;
+            using (System.IO.FileStream fs = System.IO.File.Create(outPath))
             {
-                gif.Save(gfs);
+                byte[] f0 = frames[0];
+                int gct0Flag = (f0[10] & 0x80) != 0 ? (3 * (1 << ((f0[10] & 7) + 1))) : 0;
+                byte[] hdr = new byte[13];
+                Array.Copy(f0, 0, hdr, 0, 13);
+                hdr[3] = (byte)'8'; hdr[4] = (byte)'9'; hdr[5] = (byte)'a';
+                fs.Write(hdr, 0, 13);
+                if (gct0Flag > 0) fs.Write(f0, 13, gct0Flag);
+
+                // NETSCAPE2.0 infinite loop extension
+                byte[] netscape = new byte[] {
+                    0x21, 0xFF, 0x0B,
+                    (byte)'N',(byte)'E',(byte)'T',(byte)'S',(byte)'C',(byte)'A',(byte)'P',(byte)'E',(byte)'2',(byte)'.',(byte)'0',
+                    0x03, 0x01, 0x00, 0x00, 0x00
+                };
+                fs.Write(netscape, 0, netscape.Length);
+
+                for (int i = 0; i < frames.Count; i++)
+                {
+                    byte[] bf = frames[i];
+                    byte packed = bf[10];
+                    bool hasGct = (packed & 0x80) != 0;
+                    int gctSizeExp = packed & 7;
+                    int gctLen = hasGct ? (3 * (1 << (gctSizeExp + 1))) : 0;
+
+                    int pos = 13 + gctLen;
+                    while (pos < bf.Length && bf[pos] == 0x21)
+                    {
+                        pos += 2;
+                        while (pos < bf.Length && bf[pos] != 0)
+                        {
+                            pos += 1 + bf[pos];
+                        }
+                        pos++;
+                    }
+                    if (pos + 10 >= bf.Length || bf[pos] != 0x2C) continue;
+
+                    // Write GCE with 1.6s delay
+                    byte[] gce = new byte[] {
+                        0x21, 0xF9, 0x04, 0x04,
+                        (byte)(delayCentiseconds & 0xFF), (byte)(delayCentiseconds >> 8),
+                        0x00, 0x00
+                    };
+                    fs.Write(gce, 0, gce.Length);
+
+                    byte[] imgDesc = new byte[10];
+                    Array.Copy(bf, pos, imgDesc, 0, 10);
+                    bool hasLct = (imgDesc[9] & 0x80) != 0;
+                    if (!hasLct && hasGct)
+                    {
+                        imgDesc[9] = (byte)(imgDesc[9] | 0x80 | gctSizeExp);
+                        fs.Write(imgDesc, 0, 10);
+                        fs.Write(bf, 13, gctLen);
+                    }
+                    else
+                    {
+                        fs.Write(imgDesc, 0, 10);
+                    }
+                    int dataStart = pos + 10;
+                    int dataEnd = bf.Length - 1; // exclude trailing 0x3B
+                    if (dataEnd > dataStart) fs.Write(bf, dataStart, dataEnd - dataStart);
+                }
+                fs.WriteByte(0x3B);
             }
         }
     }
