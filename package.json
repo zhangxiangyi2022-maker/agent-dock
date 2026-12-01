@@ -1,0 +1,58 @@
+{
+  "name": "agentdock-desktop",
+  "version": "2.0.0",
+  "description": "Unified Multi-AI Split-Terminal Control Plane, Floating Quota Island & Live CDP App Beautifier",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "author": "Youzi",
+  "license": "MIT",
+  "scripts": {
+    "dev:vite": "vite --port 5179 --strictPort",
+    "dev:electron": "electron .",
+    "build:web": "vite build",
+    "start": "vite build && electron .",
+    "pack:dir": "vite build && electron-builder --dir",
+    "pack:win": "vite build && electron-builder --win portable zip",
+    "test": "node --test test/*.test.mjs",
+    "mcp": "node electron/mcp-server.mjs"
+  },
+  "dependencies": {
+    "@lydell/node-pty": "^1.2.0-beta.18",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "lucide-react": "^1.10.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "@vitejs/plugin-react": "^5.1.1",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.8.1",
+    "tailwindcss": "^4.1.18",
+    "vite": "^7.3.0"
+  },
+  "build": {
+    "appId": "com.youzi.agentdock",
+    "productName": "AgentDock",
+    "asar": false,
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/**/*",
+      "plugins/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "public/agentdock.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "dir"
+      ]
+    }
+  }
+}

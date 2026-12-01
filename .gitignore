@@ -1,8 +1,6 @@
+node_modules/
 dist/
-obj/
-bin/
-*.user
-*.suo
-.vs/
-Thumbs.db
+release/
+_legacy_backup/
+*.log
 .DS_Store
