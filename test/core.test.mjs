@@ -9,6 +9,8 @@ import { WallpaperServer } from '../electron/services/wallpaper-server.mjs';
 import { buildInjectionExpression, REVERT_EXPRESSION, CdpBeautifier } from '../electron/services/cdp-beautifier.mjs';
 import { PtyManager, AGENT_PROFILES } from '../electron/services/pty-manager.mjs';
 import { DEFAULT_SETTINGS } from '../electron/services/settings-store.mjs';
+import { syncWorkspaceRules } from '../electron/services/ecosystem-manager.mjs';
+import { spawn } from 'node:child_process';
 
 test('Redactor strips API keys, JWTs, emails, and CN phone numbers', () => {
   const dirty = 'KEY=sk-proj-1234567890abcdefghijklmno mail bob@corp.io tel 13812345678 ok dev@example.com';
@@ -82,4 +84,43 @@ test('PtyManager spawns interactive Windows terminal pane and relays output', as
   }
   assert.ok(output.includes('AGENTDOCK_PTY_OK'));
   mgr.killAll();
+});
+
+test('EcosystemManager AgentSync aligns 4 rule files & MCP server exposes 5 tools', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-sync-'));
+  fs.writeFileSync(path.join(tmpDir, 'AGENTS.md'), '# Shared Rules v2\n- Zero PowerShell\n', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'CLAUDE.md'), '# Old Claude Rules\n', 'utf8');
+  // Ensure AGENTS.md has newer mtime
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(path.join(tmpDir, 'AGENTS.md'), future, future);
+
+  const syncRes = syncWorkspaceRules(tmpDir);
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.source, 'AGENTS.md');
+  assert.ok(fs.existsSync(path.join(tmpDir, 'CLAUDE.md.agentdock.bak')));
+  assert.equal(fs.readFileSync(path.join(tmpDir, 'GEMINI.md'), 'utf8'), '# Shared Rules v2\n- Zero PowerShell\n');
+  assert.equal(fs.readFileSync(path.join(tmpDir, '.cursorrules'), 'utf8'), '# Shared Rules v2\n- Zero PowerShell\n');
+
+  const mcpChild = spawn(process.execPath, [path.resolve('electron/mcp-server.mjs')], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+
+  const replyPromise = new Promise((resolve) => {
+    let buf = '';
+    mcpChild.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n').filter(Boolean);
+      if (lines.length >= 2) resolve(lines.map((l) => JSON.parse(l)));
+    });
+  });
+
+  mcpChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+  mcpChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+
+  const replies = await replyPromise;
+  mcpChild.kill();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  assert.equal(replies[0].result.serverInfo.version, '2.0.0');
+  assert.equal(replies[1].result.tools.length, 5);
 });

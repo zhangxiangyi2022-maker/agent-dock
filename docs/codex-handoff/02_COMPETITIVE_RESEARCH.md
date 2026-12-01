@@ -16,10 +16,10 @@
 > 已通过内置浏览器实际读取以下 12 条链接（HTTP 200），已吸收进 `AgentDock`（提交 `af5be70`）：
 
 1. **`@cheery9998`（四件套核心对标）** — `https://x.com/cheery9998/status/2126604762091307065?s=20`
-   - `Kasakir-AI/agent-sync` → 已内置实现为 [AgentSync.cs](file:///e:/YouziAAA/antigravity%201/agent-dock/src/AgentSync.cs) + `agentdock_sync_configs`
-   - `19zbhy/antigravity-codex` → 已内置实现为 [PeerRunner.cs](file:///e:/YouziAAA/antigravity%201/agent-dock/src/PeerRunner.cs) + `agentdock_ask_peer`
-   - `lopes-felipe/f5` → 已内置实现为并发双引擎 PK（`RunParallelCompare` + `/api/peer/compare`）
-   - `oscarka/pocketagents` → 已内置实现为无管理员 LAN 网关 + [QrEncoder.cs](file:///e:/YouziAAA/antigravity%201/agent-dock/src/QrEncoder.cs) 手机端响应控制台
+   - `Kasakir-AI/agent-sync` → 已内置实现为 `electron/services/ecosystem-manager.mjs` (`syncWorkspaceRules`) + `agentdock_sync_configs`
+   - `19zbhy/antigravity-codex` → 已内置实现为 `electron/services/ecosystem-manager.mjs` (`askPeerCli`) + `agentdock_ask_peer`
+   - `lopes-felipe/f5` → 已内置实现为多终端 ConPTY 并排分屏群发与脱敏互审（`electron/services/pty-manager.mjs`）
+   - `oscarka/pocketagents` → 已演进为 1-Click 跨端 MCP 注册与本地 Ollama 离线浓缩接管（`EcosystemSettingsView.jsx`）
 2. **`@chasen_liao`** — `https://x.com/chasen_liao/status/2126677092100362521?s=20`：`google-gemini/gemini-frontend-design` 克制前端原则（控字号与层级，禁卡片套卡片/装饰标签墙，交付前截图目检）→ 已在桌面端 & Web UI 遵循。
 3. **`@DZhao63405`** — `https://x.com/DZhao63405/status/2126541521264775457?s=20`：AppBench 移动 UI 工作台规范（tokens 约束 + 截图核对思路）。
 4. **`@1nhkjltx`** — `https://x.com/1nhkjltx/status/2126543883471626617?s=20`：`lieflat-less-ai-tone`（去“不是……而是…… / 值得注意的是 / 真正的意义在于”等 AI 腔调）→ 用于撰写和润色投稿稿。

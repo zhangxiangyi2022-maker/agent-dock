@@ -52,6 +52,9 @@ if (typeof window !== 'undefined' && !window.agentdock) {
     injectCdp: (cdpConfig, appId) => post('/api/cdp/inject', { cdpConfig, appId }),
     revertCdp: (appId) => post('/api/cdp/revert', { appId }),
     listWallpapers: () => fetch('/api/cdp/wallpapers').then((r) => r.json()),
+    syncRules: (dir) => post('/api/ecosystem/sync', { dir }),
+    installMcp: () => post('/api/ecosystem/install-mcp', {}),
+    summarizeHandoff: (text, model) => post('/api/ecosystem/summarize', { text, model }),
     windowControl: async () => true,
     setIslandExpanded: async () => true,
     openMainFromIsland: async () => {

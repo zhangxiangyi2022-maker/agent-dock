@@ -7,11 +7,10 @@
 ## 1. 会话现场概览
 - **前序引擎**: Antigravity IDE（`agi` / `agy` 会话 `9ae9aaa9-6923-48fc-adbb-7c7d1f140956`）
 - **核心项目目录**: `<REPO_ROOT>`
-- **父工作区目录**: `e:\YouziAAA\antigravity 1`（同工作区另有暂停维护的 [mirage-ai](file:///e:/YouziAAA/antigravity%201/mirage-ai/README.md) `v0.1.0` 动态壁纸皮肤工具，以及根目录历史 Chrome/Edge 扩展 `ai-chat-relay`；`AGENTS.md` 规定长期协作五条沟通规矩）
+- **父工作区目录**: `<WORKSPACE_ROOT>`（同工作区另有姊妹开源项目 `mirage-ai` `v2.0.0` 动态壁纸皮肤工具，以及历史扩展工程；`AGENTS.md` 规定长期协作五条沟通规矩）
 - **线上仓库与发布**:
   - GitHub: `https://github.com/zhangxiangyi2022-maker/agent-dock`
-  - 分支 / HEAD: `main` @ `af5be70`
-  - 最新 Release: `v1.0.0`（便携包 `dist\AgentDock-v1.0.0-win.zip`，`250,404` 字节）
+  - 分支 / 最新版本: `main` / `v2.0.0`（Electron + Node ConPTY + 5-Tool MCP 便携包）
 
 ---
 

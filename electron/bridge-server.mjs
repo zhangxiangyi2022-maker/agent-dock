@@ -7,6 +7,11 @@ import { collectSnapshot, buildSessionHandoffPack } from './services/telemetry-e
 import { PtyManager } from './services/pty-manager.mjs';
 import { WallpaperServer } from './services/wallpaper-server.mjs';
 import { CdpBeautifier } from './services/cdp-beautifier.mjs';
+import {
+  syncWorkspaceRules,
+  installMcpAndSkills,
+  summarizeHandoffWithOllama,
+} from './services/ecosystem-manager.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -163,6 +168,17 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/cdp/wallpapers') {
     return sendJson(res, wallpaperServer.discoverLocalWallpapers());
+  }
+  if (p === '/api/ecosystem/sync' && req.method === 'POST') {
+    const { dir } = await readJson(req);
+    return sendJson(res, syncWorkspaceRules(dir || settings.workspaceDir));
+  }
+  if (p === '/api/ecosystem/install-mcp' && req.method === 'POST') {
+    return sendJson(res, installMcpAndSkills());
+  }
+  if (p === '/api/ecosystem/summarize' && req.method === 'POST') {
+    const { text, model } = await readJson(req);
+    return sendJson(res, await summarizeHandoffWithOllama(text || '', model || ''));
   }
 
   // Serve static Vite bundle

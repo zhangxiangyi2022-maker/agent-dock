@@ -26,6 +26,11 @@ contextBridge.exposeInMainWorld('agentdock', {
   revertCdp: (appId) => ipcRenderer.invoke('cdp:revert', appId),
   listWallpapers: () => ipcRenderer.invoke('cdp:wallpapers'),
 
+  // Ecosystem Sync, 1-Click MCP & Offline Ollama
+  syncRules: (dir) => ipcRenderer.invoke('ecosystem:syncRules', dir),
+  installMcp: () => ipcRenderer.invoke('ecosystem:installMcp'),
+  summarizeHandoff: (text, model) => ipcRenderer.invoke('ecosystem:summarize', { text, model }),
+
   // Window & Dynamic Island Controls
   windowControl: (action) => ipcRenderer.invoke('window:control', action),
   setIslandExpanded: (expanded) => ipcRenderer.invoke('island:setExpanded', expanded),

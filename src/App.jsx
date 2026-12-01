@@ -3,10 +3,12 @@ import DynamicIsland from './components/DynamicIsland.jsx';
 import SplitConsoleView from './components/SplitConsoleView.jsx';
 import CdpStudioView from './components/CdpStudioView.jsx';
 import QuotaLedgerView from './components/QuotaLedgerView.jsx';
+import EcosystemSettingsView from './components/EcosystemSettingsView.jsx';
 import {
   TerminalSquare,
   Wand2,
   BarChart3,
+  Settings2,
   Sun,
   Moon,
   Minus,
@@ -151,6 +153,7 @@ export default function App() {
               { id: 'console', label: '多 AI 分屏总控台', icon: TerminalSquare, badge: 'CLI' },
               { id: 'beautifier', label: 'App 内嵌美化中心', icon: Wand2, badge: 'CDP' },
               { id: 'quotas', label: '模型额度 & 14天战报', icon: BarChart3, badge: '' },
+              { id: 'settings', label: '跨端同步 & 设置', icon: Settings2, badge: 'MCP' },
             ].map(({ id, label, icon: Icon, badge }) => {
               const active = activeTab === id;
               return (
@@ -296,7 +299,9 @@ export default function App() {
                 ? '多标签 / 多分屏 AI 终端总控台'
                 : activeTab === 'beautifier'
                   ? 'App 内部美化与动态壁纸注入中心'
-                  : '5h 模型额度与 14 天消费账单'}
+                  : activeTab === 'quotas'
+                    ? '5h 模型额度与 14 天消费账单'
+                    : '跨端规则同步 · MCP 一键装载 · 引擎预算校准'}
             </h1>
           </div>
 
@@ -371,6 +376,15 @@ export default function App() {
         )}
         {activeTab === 'quotas' && (
           <QuotaLedgerView snapshot={snapshot} showToast={showToast} />
+        )}
+        {activeTab === 'settings' && (
+          <EcosystemSettingsView
+            snapshot={snapshot}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onPickWorkspace={handlePickWorkspace}
+            showToast={showToast}
+          />
         )}
       </div>
 

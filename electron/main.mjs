@@ -7,6 +7,11 @@ import { collectSnapshot, buildSessionHandoffPack } from './services/telemetry-e
 import { PtyManager } from './services/pty-manager.mjs';
 import { WallpaperServer } from './services/wallpaper-server.mjs';
 import { CdpBeautifier } from './services/cdp-beautifier.mjs';
+import {
+  syncWorkspaceRules,
+  installMcpAndSkills,
+  summarizeHandoffWithOllama,
+} from './services/ecosystem-manager.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -389,6 +394,15 @@ function setupIpc() {
     await wallpaperServer.start();
     return wallpaperServer.discoverLocalWallpapers();
   });
+
+  // Ecosystem Sync, MCP Installer & Offline Ollama Summarizer
+  ipcMain.handle('ecosystem:syncRules', (_ev, dir) =>
+    syncWorkspaceRules(dir || settings.workspaceDir)
+  );
+  ipcMain.handle('ecosystem:installMcp', () => installMcpAndSkills());
+  ipcMain.handle('ecosystem:summarize', (_ev, { text, model }) =>
+    summarizeHandoffWithOllama(text || '', model || '')
+  );
 
   // Window & Island Controls
   ipcMain.handle('window:control', (_ev, action) => {
