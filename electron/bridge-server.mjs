@@ -84,7 +84,23 @@ const server = http.createServer(async (req, res) => {
     });
     res.write(':\n\n');
     sseClients.add(res);
-    req.on('close', () => sseClients.delete(res));
+    if (globalThis.__adDisconnectTimer) {
+      clearTimeout(globalThis.__adDisconnectTimer);
+      globalThis.__adDisconnectTimer = null;
+    }
+    globalThis.__adHadConn = true;
+    req.on('close', () => {
+      sseClients.delete(res);
+      if (process.env.AGENTDOCK_AUTO_EXIT === '1' && globalThis.__adHadConn && sseClients.size === 0) {
+        globalThis.__adDisconnectTimer = setTimeout(() => {
+          if (sseClients.size === 0) {
+            ptyManager.killAll();
+            wallpaperServer.stop();
+            process.exit(0);
+          }
+        }, 6000);
+      }
+    });
     return;
   }
 

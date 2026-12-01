@@ -42,6 +42,8 @@ function launchUiWindow() {
   if (!browserExe) return null;
   const profileDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'AgentDock', 'desktop-ui-profile');
   fs.mkdirSync(profileDir, { recursive: true });
+  // On Windows 11 with Edge Startup Boost, the spawned stub hands off to the existing Edge process
+  // and exits in ~50ms. Keep the Node server alive independently of the launcher stub!
   const child = spawn(
     browserExe,
     [
@@ -51,11 +53,9 @@ function launchUiWindow() {
       '--no-first-run',
       '--no-default-browser-check',
     ],
-    { detached: false, stdio: 'ignore', windowsHide: false }
+    { detached: true, stdio: 'ignore', windowsHide: false }
   );
-  child.on('exit', () => {
-    process.exit(0);
-  });
+  child.unref();
   return child;
 }
 
@@ -79,6 +79,7 @@ if (!SELF_TEST && (await checkExistingInstance())) {
 }
 
 process.env.AGENTDOCK_PORT = String(PORT);
+process.env.AGENTDOCK_AUTO_EXIT = '1';
 await import('./bridge-server.mjs');
 
 if (SELF_TEST) {
