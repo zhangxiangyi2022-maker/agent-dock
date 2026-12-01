@@ -17,6 +17,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 
+process.on('uncaughtException', (err) => {
+  try {
+    const logDir = path.join(process.env.LOCALAPPDATA || ROOT_DIR, 'AgentDock');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(path.join(logDir, 'crash.log'), `[${new Date().toISOString()}] ${err?.stack || err}\n`);
+    dialog.showErrorBox('AgentDock 启动异常', String(err?.stack || err));
+  } catch {}
+});
+
 function resolveIconPath(preferIco = false) {
   const candidates = preferIco
     ? [
