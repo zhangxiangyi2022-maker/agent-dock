@@ -328,30 +328,34 @@ export default function App() {
               {isFrosted ? '液态磨砂 (浅)' : '瑞士精密 (深)'}
             </button>
 
-            <div style={{ background: 'var(--border-subtle)' }} className="w-px h-4 mx-1" />
+            {navigator.userAgent.includes('Electron') && (
+              <>
+                <div style={{ background: 'var(--border-subtle)' }} className="w-px h-4 mx-1" />
 
-            {/* Window Controls */}
-            <button
-              onClick={() => window.agentdock?.windowControl?.('minimize')}
-              style={{ color: 'var(--fg-secondary)' }}
-              className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => window.agentdock?.windowControl?.('maximize')}
-              style={{ color: 'var(--fg-secondary)' }}
-              className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-            >
-              <Square className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => window.agentdock?.windowControl?.('close')}
-              style={{ color: 'var(--fg-secondary)' }}
-              className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-rose-500 hover:text-white transition cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+                {/* Window Controls */}
+                <button
+                  onClick={() => window.agentdock?.windowControl?.('minimize')}
+                  style={{ color: 'var(--fg-secondary)' }}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => window.agentdock?.windowControl?.('maximize')}
+                  style={{ color: 'var(--fg-secondary)' }}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+                <button
+                  onClick={() => window.agentdock?.windowControl?.('close')}
+                  style={{ color: 'var(--fg-secondary)' }}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-rose-500 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </>
+            )}
           </div>
         </header>
 
