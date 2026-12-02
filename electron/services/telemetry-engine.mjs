@@ -6,6 +6,9 @@ import { redactText } from './redactor.mjs';
 
 const WINDOW_5H_MS = 5 * 3600 * 1000;
 const fileParseCache = new Map();
+const cliAvailCache = new Map();
+const dirWalkCache = new Map();
+let procCache = { at: 0, val: '' };
 
 function readHeadAndTailText(filePath, headBytes = 96 * 1024, tailBytes = 384 * 1024) {
   const stat = fs.statSync(filePath);
@@ -26,6 +29,10 @@ function readHeadAndTailText(filePath, headBytes = 96 * 1024, tailBytes = 384 * 
 }
 
 function walkFiles(dir, predicate, maxDepth = 4, out = [], depth = 0) {
+  if (depth === 0) {
+    const hit = dirWalkCache.get(dir);
+    if (hit && Date.now() - hit.at < 12000) return hit.files.slice();
+  }
   if (depth > maxDepth || !dir || !fs.existsSync(dir)) return out;
   try {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -47,29 +54,40 @@ function walkFiles(dir, predicate, maxDepth = 4, out = [], depth = 0) {
       }
     }
   } catch {}
+  if (depth === 0) {
+    dirWalkCache.set(dir, { at: Date.now(), files: out.slice() });
+  }
   return out;
 }
 
 function getRunningProcessNames() {
+  const now = Date.now();
+  if (now - procCache.at < 12000) return procCache.val;
   try {
     const out = execFileSync('tasklist.exe', ['/NH', '/FO', 'CSV'], {
       encoding: 'utf8',
       timeout: 1800,
       windowsHide: true,
     });
-    return out.toLowerCase();
+    procCache = { at: now, val: out.toLowerCase() };
+    return procCache.val;
   } catch {
+    procCache = { at: now, val: '' };
     return '';
   }
 }
 
 function checkCliAvailable(cmdName) {
+  if (cliAvailCache.has(cmdName)) return cliAvailCache.get(cmdName);
+  let ok = false;
   try {
     execFileSync('where.exe', [cmdName], { stdio: 'ignore', timeout: 900, windowsHide: true });
-    return true;
+    ok = true;
   } catch {
-    return false;
+    ok = false;
   }
+  cliAvailCache.set(cmdName, ok);
+  return ok;
 }
 
 function parseJsonlSession(filePath, defaultEngine) {

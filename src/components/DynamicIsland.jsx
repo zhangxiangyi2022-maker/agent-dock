@@ -185,9 +185,9 @@ export default function DynamicIsland({ snapshot, settings, onToggleTheme }) {
               onClick={onToggleTheme}
               style={{ background: 'var(--bg-pill)', borderColor: 'var(--border-subtle)' }}
               className="px-2.5 py-1 rounded-full border text-[11px] font-medium hover:opacity-80 transition cursor-pointer"
-              title="一键切换浅色「液态磨砂」与深色「瑞士精密」"
+              title="切换暖白纸感与哑光墨黑"
             >
-              {isFrosted ? '液态磨砂' : '瑞士精密'}
+              {isFrosted ? '暖白' : '墨黑'}
             </button>
             <button
               onClick={handleCopyReport}

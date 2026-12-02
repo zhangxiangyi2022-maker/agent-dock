@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, clipbo
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { loadSettings, saveSettings } from './services/settings-store.mjs';
 import { collectSnapshot, buildSessionHandoffPack } from './services/telemetry-engine.mjs';
 import { PtyManager } from './services/pty-manager.mjs';
@@ -272,8 +273,65 @@ function setupTrayAndShortcuts() {
   } catch {}
 }
 
+let cachedSnapshot = null;
+let snapshotInFlight = null;
+let telemetryWorker = null;
+let workerReqSeq = 0;
+const workerPending = new Map();
+
+function ensureTelemetryWorker() {
+  if (telemetryWorker) return telemetryWorker;
+  try {
+    telemetryWorker = new Worker(path.join(__dirname, 'services', 'telemetry-worker.mjs'));
+    telemetryWorker.on('message', (msg) => {
+      const cb = workerPending.get(msg?.id);
+      if (cb) {
+        workerPending.delete(msg.id);
+        cb(msg?.ok ? msg.snap : null);
+      }
+    });
+    telemetryWorker.on('error', () => {
+      telemetryWorker = null;
+    });
+  } catch {
+    telemetryWorker = null;
+  }
+  return telemetryWorker;
+}
+
+function getSnapshotOffThread() {
+  if (snapshotInFlight) return snapshotInFlight;
+  const w = ensureTelemetryWorker();
+  if (!w) {
+    cachedSnapshot = collectSnapshot(settings);
+    return Promise.resolve(cachedSnapshot);
+  }
+  snapshotInFlight = new Promise((resolve) => {
+    const id = ++workerReqSeq;
+    const timer = setTimeout(() => {
+      workerPending.delete(id);
+      resolve(cachedSnapshot || collectSnapshot(settings));
+    }, 8000);
+    workerPending.set(id, (snap) => {
+      clearTimeout(timer);
+      if (snap) cachedSnapshot = snap;
+      resolve(cachedSnapshot || { engines: [], sessions: [], ledger: { last14Days: [] } });
+    });
+    w.postMessage({ id, type: 'collect', settings });
+  }).finally(() => {
+    snapshotInFlight = null;
+  });
+  return snapshotInFlight;
+}
+
 function setupIpc() {
-  ipcMain.handle('telemetry:snapshot', () => collectSnapshot(settings));
+  ipcMain.handle('telemetry:snapshot', async () => {
+    if (cachedSnapshot) {
+      getSnapshotOffThread().catch(() => {});
+      return cachedSnapshot;
+    }
+    return getSnapshotOffThread();
+  });
   ipcMain.handle('settings:get', () => settings);
   ipcMain.handle('settings:update', (_ev, patch) => {
     settings = saveSettings({
@@ -290,7 +348,7 @@ function setupIpc() {
       },
     });
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F5F7FB' : '#0D0F14');
+      mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F7F5F0' : '#151514');
     }
     if (typeof patch?.islandVisible === 'boolean' && islandWindow && !islandWindow.isDestroyed()) {
       if (settings.islandVisible) islandWindow.showInactive();
@@ -351,8 +409,8 @@ function setupIpc() {
     return '';
   });
 
-  ipcMain.handle('telemetry:handoff', (_ev, { sessionId, goal }) => {
-    const snap = collectSnapshot(settings);
+  ipcMain.handle('telemetry:handoff', async (_ev, { sessionId, goal }) => {
+    const snap = cachedSnapshot || (await getSnapshotOffThread());
     return buildSessionHandoffPack(snap, sessionId, goal);
   });
 
@@ -549,6 +607,10 @@ if (!gotSingleLock) {
 app.on('before-quit', () => {
   isQuitting = true;
   globalShortcut.unregisterAll();
+  if (telemetryWorker) {
+    telemetryWorker.terminate().catch(() => {});
+    telemetryWorker = null;
+  }
   ptyManager.killAll();
   wallpaperServer.stop();
 });

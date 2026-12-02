@@ -4,13 +4,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { RotateCcw, Send, X } from 'lucide-react';
 
 export const PROFILES = [
-  { id: 'claude', name: 'Claude Code', role: '统筹主脑', dot: '#d97757' },
-  { id: 'codex', name: 'Codex CLI', role: '硬核执行·审查', dot: '#10b981' },
-  { id: 'gemini', name: 'Gemini CLI', role: '长文发散顾问', dot: '#3b82f6' },
-  { id: 'deepseek', name: 'DeepSeek', role: '高性价比推理', dot: '#06b6d4' },
-  { id: 'opencode', name: 'OpenCode CLI', role: '开源多模型终端', dot: '#8b5cf6' },
-  { id: 'cursor-agent', name: 'Cursor Agent', role: 'Cursor CLI 代理', dot: '#ec4899' },
-  { id: 'shell', name: 'PowerShell / Git', role: '工作区终端', dot: '#94a3b8' },
+  { id: 'claude', name: 'Claude Code', role: '主脑', dot: '#d97757' },
+  { id: 'codex', name: 'Codex CLI', role: '执行', dot: '#2e7d5b' },
+  { id: 'gemini', name: 'Gemini CLI', role: '顾问', dot: '#b45309' },
+  { id: 'deepseek', name: 'DeepSeek', role: '推理', dot: '#57534e' },
+  { id: 'opencode', name: 'OpenCode', role: '终端', dot: '#78716c' },
+  { id: 'cursor-agent', name: 'Cursor Agent', role: '代理', dot: '#a8a29e' },
+  { id: 'shell', name: 'Git / Shell', role: '本地', dot: '#8c8980' },
 ];
 
 export default function TerminalPane({
@@ -25,7 +25,7 @@ export default function TerminalPane({
   const termRef = useRef(null);
   const fitRef = useRef(null);
 
-  const isFrosted = theme === 'frosted';
+  const isFrosted = theme !== 'swiss';
   const curProfile = PROFILES.find((p) => p.id === pane.profileId) || PROFILES[0];
   const neighbor = allPanes.find((p) => p.id !== pane.id);
 
@@ -36,23 +36,23 @@ export default function TerminalPane({
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 12.5,
-      lineHeight: 1.32,
+      lineHeight: 1.35,
       fontFamily: '"Cascadia Mono", "JetBrains Mono", Consolas, monospace',
       allowTransparency: true,
       theme: isFrosted
         ? {
-            background: '#ffffff',
-            foreground: '#1e293b',
-            cursor: '#2563eb',
+            background: '#faf9f5',
+            foreground: '#1c1b19',
+            cursor: '#d9613b',
             yellow: '#b45309',
             brightYellow: '#d97706',
-            selectionBackground: 'rgba(37, 99, 235, 0.2)',
+            selectionBackground: 'rgba(24, 24, 22, 0.14)',
           }
         : {
-            background: '#0b0d12',
-            foreground: '#e5e9f0',
-            cursor: '#60a5fa',
-            selectionBackground: 'rgba(96, 165, 250, 0.25)',
+            background: '#121211',
+            foreground: '#e7e5df',
+            cursor: '#e06d47',
+            selectionBackground: 'rgba(242, 239, 233, 0.18)',
           },
     });
     const fitAddon = new FitAddon();
@@ -62,8 +62,7 @@ export default function TerminalPane({
     termRef.current = term;
     fitRef.current = fitAddon;
 
-    // Greet banner so pane looks immediately alive & informative while CLI boots
-    term.writeln(`\x1b[1;36m● ${curProfile.name}\x1b[0m \x1b[90m(${curProfile.role})\x1b[0m`);
+    term.writeln(`\x1b[90m● ${curProfile.name}\x1b[0m`);
 
     window.agentdock?.createPty?.({
       paneId: pane.id,
@@ -103,23 +102,22 @@ export default function TerminalPane({
     };
   }, [pane.id, pane.profileId, pane.nonce]);
 
-  // Dynamically update terminal palette when switching Swiss Dark <-> Frosted Light!
   useEffect(() => {
     if (!termRef.current) return;
     termRef.current.options.theme = isFrosted
       ? {
-          background: '#ffffff',
-          foreground: '#1e293b',
-          cursor: '#2563eb',
+          background: '#faf9f5',
+          foreground: '#1c1b19',
+          cursor: '#d9613b',
           yellow: '#b45309',
           brightYellow: '#d97706',
-          selectionBackground: 'rgba(37, 99, 235, 0.2)',
+          selectionBackground: 'rgba(24, 24, 22, 0.14)',
         }
       : {
-          background: '#0b0d12',
-          foreground: '#e5e9f0',
-          cursor: '#60a5fa',
-          selectionBackground: 'rgba(96, 165, 250, 0.25)',
+          background: '#121211',
+          foreground: '#e7e5df',
+          cursor: '#e06d47',
+          selectionBackground: 'rgba(242, 239, 233, 0.18)',
         };
   }, [isFrosted]);
 
@@ -129,48 +127,42 @@ export default function TerminalPane({
         background: 'var(--term-bg)',
         borderColor: 'var(--border-subtle)',
       }}
-      className="flex flex-col rounded-2xl border overflow-hidden shadow-sm min-h-0 min-w-0"
+      className="flex flex-col rounded-lg border overflow-hidden min-h-0 min-w-0"
     >
-      {/* Sleek Pane Header */}
+      {/* Minimalist Pane Header */}
       <div
         style={{
           background: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
         }}
-        className="h-9 px-3 border-b flex items-center justify-between gap-2 shrink-0"
+        className="h-8 px-3 border-b flex items-center justify-between gap-2 shrink-0"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span style={{ background: curProfile.dot }} className="w-2 h-2 rounded-full shrink-0" />
+          <span style={{ background: curProfile.dot }} className="w-1.5 h-1.5 rounded-full shrink-0" />
           <select
             value={pane.profileId}
             onChange={(e) => onChangeProfile(pane.id, e.target.value)}
             style={{ color: 'var(--fg-primary)' }}
-            className="bg-transparent text-xs font-semibold outline-none cursor-pointer"
+            className="bg-transparent text-xs font-medium outline-none cursor-pointer"
           >
             {PROFILES.map((p) => (
-              <option key={p.id} value={p.id} className="bg-zinc-900 text-zinc-100">
+              <option key={p.id} value={p.id} className="bg-stone-900 text-stone-100">
                 {p.name}
               </option>
             ))}
           </select>
-          <span
-            style={{ background: 'var(--bg-pill)', color: 'var(--fg-muted)' }}
-            className="px-2 py-0.5 rounded-full text-[10px] font-medium truncate"
-          >
-            {curProfile.role}
-          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
           {neighbor && (
             <button
               onClick={() => onRelayToNeighbor(pane.id, neighbor.id, 'review')}
-              style={{ background: 'var(--bg-pill)', color: 'var(--fg-secondary)', borderColor: 'var(--border-subtle)' }}
-              className="px-2 py-0.5 rounded-full border text-[10px] font-medium flex items-center gap-1 hover:opacity-80 transition cursor-pointer"
-              title={`把当前窗体最新方案 + Git Diff 脱敏发给隔壁 ${(PROFILES.find((p) => p.id === neighbor.profileId) || {}).name || ''} 做交叉审查`}
+              style={{ color: 'var(--fg-muted)' }}
+              className="px-2 py-0.5 rounded text-[11px] hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-1 transition cursor-pointer"
+              title="转交隔壁审查"
             >
               <Send className="w-2.5 h-2.5" />
-              转交审查
+              转交
             </button>
           )}
           <button

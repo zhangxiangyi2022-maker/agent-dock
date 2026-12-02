@@ -6,7 +6,7 @@ const DATA_DIR = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings-v2.json');
 
 export const DEFAULT_SETTINGS = {
-  theme: 'swiss', // 'frosted' (液态磨砂浅色) | 'swiss' (瑞士精密深色)
+  theme: 'frosted', // 'frosted' (暖白纸感) | 'swiss' (哑光墨黑)
   workspaceDir: process.cwd(),
   islandVisible: true,
   islandX: -1,
